@@ -1,0 +1,62 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/noto-sans-bengali';
+
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f7f7f9, #111217);
+  --panel: light-dark(#ffffff, #191b22);
+  --line: light-dark(#e3e4ea, #2c2f3a);
+  --ink: light-dark(#191b23, #ebecf2);
+  --mute: light-dark(#5c6070, #a0a4b4);
+  --accent: light-dark(#4f46e5, #a5a0ff);
+  --on-accent: light-dark(#ffffff, #15123d);
+  --soft: light-dark(#eeedfd, #272548);
+  --good: light-dark(#15803d, #4ade80);
+  --warn: light-dark(#92550a, #fbbf24);
+  --bad: light-dark(#b91c1c, #f98080);
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-soft: var(--soft);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --font-sans: 'Inter Variable', 'Noto Sans Bengali Variable', system-ui, sans-serif;
+  /* Four text sizes. */
+  --text-xs: 13px;
+  --text-xs--line-height: 18px;
+  --text-sm: 14px;
+  --text-sm--line-height: 21px;
+  --text-lg: 17px;
+  --text-lg--line-height: 24px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 30px;
+}
+
+/* Outside a layer: Chrome gives extension pages its own smaller text, which would win over a layer. */
+body { background: var(--bg); color: var(--ink); font: 14px/21px var(--font-sans); }
+
+@layer base {
+  button:not(:disabled), select, summary, label:has(input[type='checkbox'], input[type='radio']) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  dialog { margin: auto; }
+  dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+  summary { list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }
+}
+@layer components {
+  .input { @apply w-full rounded-lg border border-mute/50 bg-panel px-3 py-2 text-sm text-ink placeholder:text-mute; }
+  .input-s { @apply rounded-lg border border-mute/50 bg-panel px-2 py-1.5 text-sm text-ink; }
+  .card { @apply rounded-xl border border-line bg-panel; }
+}

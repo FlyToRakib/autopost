@@ -1,6 +1,6 @@
 # Autopost: complete project plan
 
-Version 1.1 of the plan, 2026-12-24. Status: planned, no code written yet.
+Version 1.1 of the plan, 2026-12-24. Status: version 1 is built; see the README for use and tests.
 
 **Autopost is a Chrome extension that watches the sources you choose, finds the topic people care about most right now, writes a post about it, and publishes it to your Facebook Page, Group or profile without you.**
 
@@ -746,7 +746,7 @@ The sentence, the number and the risk level change at once when a choice changes
 | Page | Layout | Main button |
 | --- | --- | --- |
 | Trends | Ranked list; click a topic to see its sources and why it scores high | Post this |
-| Posts | Tabs: Next, Published, Skipped. List or calendar. Skipped posts show the reason. | Write a post now |
+| Posts | Tabs: Next, Published, Skipped, grouped by day. Skipped posts show the reason. | Write a post now |
 | Results | One line chart, then best topics, emotions and hours | None |
 | Sources | Reading speed, then a list with name, last read and health | Add source |
 | Channels | One card per channel | Add channel |

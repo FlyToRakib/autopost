@@ -1,0 +1,50 @@
+{
+  "name": "autopost",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Finds the topic people care about now, writes a post about it and publishes it to your Facebook Page, Group or profile.",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "icons": "node scripts/icons.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:test": "AUTOPOST_TEST=1 wxt build --mode test",
+    "test:e2e": "npm run build && npm run build:test && node tests/e2e/run.mjs",
+    "check": "npm run typecheck && npm test && npm run build",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/noto-sans-bengali": "^5.3.1",
+    "dexie": "^4.4.7",
+    "dexie-react-hooks": "^4.4.0",
+    "fast-xml-parser": "^5.12.2",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@lexical/plain-text": "^0.54.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/chrome": "^0.3.10",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@wxt-dev/module-react": "^1.2.2",
+    "fake-indexeddb": "^6.2.9",
+    "jsdom": "^29.1.1",
+    "lexical": "^0.54.0",
+    "playwright": "^1.66.1",
+    "sharp": "^0.35.6",
+    "tailwindcss": "^4.3.5",
+    "typescript": "5.9",
+    "vitest": "^5.1.2",
+    "wxt": "^0.21.5"
+  }
+}
