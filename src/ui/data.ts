@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '@/lib/db';
 import { activeMode, getSettings, getState, saveSettings, type Settings, type State } from '@/lib/settings';
-import type { Channel, Post, PostState, Source, Stage } from '@/lib/types';
+import type { Channel, Post, PostKind, PostState, Source, Stage } from '@/lib/types';
 import { toast, type Tone } from './kit';
 
 function useStored<T>(key: string, read: () => Promise<T>): T | null {
@@ -62,6 +62,7 @@ export const STATE: Record<PostState, [Tone, string]> = {
 };
 export const STAGE: Record<Stage, [Tone, string]> = { emerging: ['accent', 'New'], rising: ['good', 'Rising'], peak: ['warn', 'At its peak'], fading: ['mute', 'Fading'] };
 export const TYPE: Record<Channel['type'], string> = { page: 'Facebook Page', page_api: 'Facebook Page (official API)', group: 'Facebook Group', profile: 'Facebook profile', webhook: 'Webhook' };
+export const KIND: Record<PostKind, string> = { normal: 'Normal posts', funny: 'Funny posts', prediction: 'Predictions' };
 export const NEXT: PostState[] = ['waiting_review', 'scheduled', 'submitting', 'uncertain', 'pending_approval', 'needs_attention'];
 export const DONE: PostState[] = ['published', 'practice'];
 export const SKIPPED: PostState[] = ['dropped', 'expired', 'rejected'];

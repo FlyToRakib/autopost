@@ -1,16 +1,17 @@
 import { AiError } from '@/ai/errors';
 import { NoAi } from '@/ai/router';
 import { keepAlive, KeyedMutex, sleep } from './async';
-import { candidates, decide, labelTopics, never, newPost, sayDropped, styleOf, write, ruleOf, type Candidate, type Pick } from './brain';
+import { candidates, decide, namedCandidates, never, newPost, sayDropped, styleOf, write, ruleOf, type Candidate, type Pick } from './brain';
 import { ApiError, findPost, pageFeed, pageResult, postToPage, sendWebhook, usesBrowser } from './channels';
 import { cleanUp, db, DAY, HOUR, log, MIN } from './db';
+import { allJobs, contentOf, jobName, jobOf, keyOf, passOver, unfit, type Job } from './goals';
 import { facebookOpen, Paused, pendingInGroup, publish, Stopped, visit } from './facebook';
 import { CHEERFUL, DENIAL, TRAGIC } from './guard';
 import { saveResult, STEPS } from './learn';
 import { notify } from './notify';
 import { nextSlot, targetToday, windowAt } from './pace';
 import { countVisit, readFacebookTurn, readFeeds, readingRest, rescore } from './reader';
-import { activeMode, getSettings, getState, saveState } from './settings';
+import { activeMode, getSettings, getState, saveState, type Mode } from './settings';
 import { closeWork } from './window';
 import type { Channel, Post } from './types';
 
@@ -81,35 +82,45 @@ async function countedToday(now: number) {
   const start = new Date(now).setHours(0, 0, 0, 0);
   return (await db.posts.where('dueAt').between(start, start + DAY).toArray()).filter(await counted());
 }
-const lastPost = async (channelId: string) => Math.max(0, ...(await db.posts.where('channelId').equals(channelId).toArray()).filter(await counted()).map((p) => p.publishedAt || p.dueAt));
+/** A post belongs to a goal, or to the normal posts of its channel. */
+const isOf = (j: Job) => (p: Post) => p.channelId === j.id && (p.goalId ?? '') === (j.goal?.id ?? '');
+const plan = (j: Job, at: number) => (j.goal ? db.goals.update(j.goal.id, { nextSlotAt: at }) : db.channels.update(j.id, { nextSlotAt: at }));
+const lastPost = async (j: Job) => Math.max(0, ...(await db.posts.where('channelId').equals(j.id).toArray()).filter(isOf(j)).filter(await counted()).map((p) => p.publishedAt || p.dueAt));
+
+/** Something new goes out when it is found, so it is not written ahead of a time. */
+const leadOf = (j: Job) => (j.when === 'new' ? 0 : LEAD);
 
 async function brainWork() {
   // Practice is over: its next times came from posts that were never published, so they are planned again.
   const practising = activeMode(await getSettings()) === 'practice';
   const { practising: before } = await getState();
   if (!!before !== practising) {
-    if (!practising) await db.channels.toCollection().modify({ nextSlotAt: 0 });
+    if (!practising) { await db.channels.toCollection().modify({ nextSlotAt: 0 }); await db.goals.toCollection().modify({ nextSlotAt: 0 }); }
     await saveState({ practising });
   }
-  for (const c of await db.channels.toArray()) {
-    if (!c.enabled || (await getSettings()).paused) continue;
+  for (const key of (await allJobs()).map(keyOf)) {
+    if ((await getSettings()).paused) return;
+    // Writing takes minutes: the next one is read again, with what the user changed meanwhile.
+    const c = (await allJobs()).find((j) => keyOf(j) === key);
+    if (!c) continue;
     const now = Date.now();
-    const last = await lastPost(c.id);
+    const last = await lastPost(c);
     if (!c.nextSlotAt || c.nextSlotAt < now - LATE) {
       const at = nextSlot(c, last, now);
-      await db.channels.update(c.id, { nextSlotAt: at ?? 0 });
+      await plan(c, at ?? 0);
       if (!at) continue;
       c.nextSlotAt = at;
     }
     const today = await countedToday(now);
     const { accountPostsPerDay } = await getSettings();
-    if (today.filter((p) => p.channelId === c.id).length >= targetToday(c, now)) continue;
+    if (today.filter(isOf(c)).length >= targetToday(c, now)) continue;
+    if (c.maxPerDay && today.filter((p) => p.channelId === c.id).length >= c.maxPerDay) continue;
     if (accountPostsPerDay && usesBrowser(c)) {
       const all = new Set((await db.channels.toArray()).filter(usesBrowser).map((x) => x.id));
       if (today.filter((p) => all.has(p.channelId)).length >= accountPostsPerDay) continue;
     }
     const hot = c.breaking && now - ((await recall<number>(`hot:${c.id}`)) ?? 0) > 30 * MIN ? await breakingTopic(c, last, now) : null;
-    if (!hot && c.nextSlotAt - now > LEAD) continue;
+    if (!hot && c.nextSlotAt - now > leadOf(c)) continue;
     const p = await prepare(c, hot ? now : c.nextSlotAt, hot ? { only: hot, breaking: true } : {});
     // It did not work out: the next try for breaking news is in half an hour.
     if (hot && (!p || p.state === 'dropped')) await keep(`hot:${c.id}`, now);
@@ -135,62 +146,69 @@ const writing = new KeyedMutex();
 
 export interface PrepareOptions { only?: string; breaking?: boolean; manual?: boolean }
 /** Chooses a topic, writes the post, checks it and queues it. Returns the post, or null when nothing fits. */
-export const prepare = (c: Channel, dueAt: number, o: PrepareOptions = {}) => writing.run('post', () => prepareNow(c, dueAt, o));
-async function prepareNow(c: Channel, dueAt: number, o: PrepareOptions): Promise<Post | null> {
+export const prepare = (c: Job, dueAt: number, o: PrepareOptions = {}) => writing.run('post', () => prepareNow(c, dueAt, o));
+async function prepareNow(c: Job, dueAt: number, o: PrepareOptions): Promise<Post | null> {
   const s = await getSettings();
   const now = Date.now();
   // A failed slot is tried again soon, with newer topics.
-  const later = (min: number) => (o.manual || o.breaking ? undefined : db.channels.update(c.id, { nextSlotAt: Math.max(dueAt, now) + min * MIN + LEAD }));
+  const later = (min: number) => (o.manual || o.breaking ? undefined : plan(c, (c.when === 'new' ? now : Math.max(dueAt, now)) + min * MIN + leadOf(c)));
   // The user may have asked for this story while the breaking news waited its turn.
   if (o.breaking && (await db.posts.where('topicId').equals(o.only!).filter((p) => p.channelId === c.id && now - p.createdAt < 2 * DAY).count())) return null;
   let pick: Pick | undefined;
+  let list: Candidate[] = [];
   try {
-    let list = await candidates(c, s.style, now, o.only, o.manual);
+    if (c.goal?.kind === 'funny' && !o.manual) {
+      // The joke would be stopped before it goes out, so it is not written at all.
+      const sad = await sadToday(now);
+      if (sad) { await later(60); await sayOnce(`sad:${c.goal.id}`, 'info', `“${c.goal.name}” rests today: a joke does not fit beside “${sad.label}”.`, 12 * HOUR); return null; }
+    }
+    list = await namedCandidates(c, s.style, now, o.only, o.manual);
     if (!list.length) {
-      await later(10);
-      if (o.manual) throw new Error('No topic is ready yet. A post needs at least one trusted source, and two for serious news.');
-      await sayOnce(`none:${c.id}`, 'info', `No strong topic for “${c.name}” now. Autopost keeps looking.`);
+      // Looking at a few chosen sources costs nothing, so that goal looks often.
+      await later(c.when === 'new' && c.goal?.scope === 'some' ? 2 : 10);
+      if (o.manual) throw new Error(c.goal ? 'Nothing fits this goal now. Check its sources and topics, or wait for new posts. Serious news needs two sources that report it.' : 'No topic is ready yet. A post needs at least one trusted source, and two for serious news.');
+      await sayOnce(`none:${keyOf(c)}`, 'info', c.goal ? `No ${c.goal.pick === 'new' ? 'new' : 'strong enough'} story for the goal “${jobName(c)}” now. Autopost keeps looking.` : `No strong topic for “${c.name}” now. Autopost keeps looking.`, c.when === 'new' ? 12 * HOUR : undefined);
       return null;
     }
-    const unnamed = list.map((k) => k.topic).filter((t) => !t.labelled);
-    if (unnamed.length) {
-      await labelTopics([...unnamed, ...list.map((k) => k.topic).filter((t) => t.labelled)].slice(0, 16), s.style.language).catch((e) => { if (e instanceof NoAi) throw e; });
-      list = await candidates(c, s.style, now, o.only && (await db.topics.get(o.only)) ? o.only : undefined, o.manual);
-      if (!list.length) { await later(10); return null; }
-    }
-    const kept = await recall<Kept>(`picks:${c.id}`);
+    const kept = await recall<Kept>(`picks:${keyOf(c)}`);
     if (!o.only && kept && now - kept.at < HOUR) while (!pick && kept.list.length) { const p = kept.list.shift()!; if (list.some((k) => k.topic.id === p.topicId)) pick = p; }
-    if (pick) await keep(`picks:${c.id}`, kept);
+    if (pick) await keep(`picks:${keyOf(c)}`, kept);
     if (!pick) {
-      const d = await decide(c, s.style, list, !o.only && c.postsPerDay >= 20 ? 5 : 1, !!o.manual || !!o.only);
+      const d = await decide(c, s.style, list, !o.only && c.when !== 'new' && c.postsPerDay >= 20 ? 5 : 1, !!o.only || (!!o.manual && !c.goal));
       if (!d.picks.length) {
-        await later(20);
-        await sayOnce(`wait:${c.id}`, 'info', `The AI chose to wait for “${c.name}”${d.why ? `: ${d.why}` : '.'}`);
+        if (o.manual) throw new Error(`${c.goal ? 'Nothing fits this goal now' : 'No topic is worth a post now'}${d.why ? `: ${d.why}` : '.'}`);
+        // These stories were judged once; the next question is only about newer ones.
+        if (c.goal) await passOver(c.goal.id, list.map((k) => k.topic.id));
+        await later(c.when === 'new' ? 5 : 20);
+        await sayOnce(`wait:${keyOf(c)}`, 'info', `The AI chose to wait for “${jobName(c)}”${d.why ? `: ${d.why}` : '.'}`);
         return null;
       }
       pick = d.picks[0];
-      if (!o.only) await keep(`picks:${c.id}`, { at: now, list: d.picks.slice(1) });
+      if (!o.only) await keep(`picks:${keyOf(c)}`, { at: now, list: d.picks.slice(1) });
     }
     let post = await compose(c, list.find((k) => k.topic.id === pick!.topicId)!, pick, dueAt, o);
     // The first topic did not pass the checks: one more try with the next best.
     if (post.state === 'dropped' && !o.only) {
       const next = list.find((k) => k.topic.id !== pick!.topicId);
       if (next) {
-        const d = await decide(c, s.style, [next], 1, true);
-        pick = d.picks[0];
-        post = await compose(c, next, pick, dueAt, o);
+        const d = await decide(c, s.style, [next], 1, !c.goal);
+        if (d.picks[0]) { pick = d.picks[0]; post = await compose(c, next, pick, dueAt, o); }
       }
     }
     if (post.state === 'dropped') { await later(10); return post; }
-    const at = nextSlot(c, Math.max(dueAt, now), Date.now());
-    if (!o.manual) await db.channels.update(c.id, { nextSlotAt: at ?? 0 });
+    if (post.state === 'expired') { if (!o.manual) await plan(c, 0); return post; }
+    // The times may have been changed during the writing.
+    const cur = (await allJobs()).find((j) => keyOf(j) === keyOf(c)) ?? c;
+    if (!o.manual) await plan(c, nextSlot(cur, Math.max(dueAt, now), Date.now()) ?? 0);
     return post;
   } catch (e) {
     if (e instanceof AiError && e.code === 'REFUSED') {
       await later(5);
       const topic = o.only ?? pick?.topicId;
-      if (topic && !(o.manual && !o.only)) await db.topics.update(topic, { ignored: true });
-      await log('info', `The AI refused a topic for “${c.name}”. Another topic will be used.`);
+      // Refusing a joke says nothing about a normal post on the same story.
+      if (c.goal) { if (!o.manual) await passOver(c.goal.id, topic ? [topic] : list.map((k) => k.topic.id)); }
+      else if (topic && !(o.manual && !o.only)) await db.topics.update(topic, { ignored: true });
+      await log('info', `The AI refused a topic for “${jobName(c)}”. Another topic will be used.`);
       if (o.manual) throw new Error('The AI refused this topic. Choose another one.');
       return null;
     }
@@ -200,54 +218,81 @@ async function prepareNow(c: Channel, dueAt: number, o: PrepareOptions): Promise
       if (o.manual) throw e;
       return null;
     }
+    // An answer that cannot be used must not be asked for again at once, or hold up the other goals.
+    if (e instanceof AiError && !o.manual) {
+      await later(10);
+      await sayOnce(`ai:${keyOf(c)}`, 'warn', `No post for “${jobName(c)}”: ${e.message}`, HOUR);
+      return null;
+    }
     throw e;
   }
 }
 
-async function compose(c: Channel, k: Candidate, p: Pick, dueAt: number, o: PrepareOptions): Promise<Post> {
+async function compose(c: Job, k: Candidate, p: Pick, dueAt: number, o: PrepareOptions): Promise<Post> {
   const s = await getSettings();
   const d = await write(c, s.style, k, p, { asked: !!o.manual && !!o.only });
   const post = newPost(c, k, d, Math.max(dueAt, Date.now()), { breaking: !!o.breaking, manual: !!o.manual });
   const askFirst = ruleOf(k.topic.flags, styleOf(c, s.style)) === 'ask';
   // Settings may have changed during the writing.
   const mode = activeMode(await getSettings());
-  if (post.state === 'scheduled' && (mode === 'review' || askFirst)) post.state = 'waiting_review';
+  if (post.state === 'scheduled' && (mode === 'review' || askFirst || (c.goal?.review && mode !== 'practice'))) post.state = 'waiting_review';
   // Two channels never post on one topic at the same time.
   const near = (await db.posts.where('topicId').equals(post.topicId).toArray()).filter((x) => x.channelId !== c.id && ['scheduled', 'published'].includes(x.state)).map((x) => x.publishedAt || x.dueAt);
   while (!o.manual && near.some((t) => Math.abs(t - post.dueAt) < 20 * MIN)) post.dueAt += 10 * MIN;
+  // Several goals can share a channel: their posts keep some minutes between them.
+  const others = (await db.posts.where('channelId').equals(c.id).toArray()).filter((x) => !isOf(c)(x) && ['scheduled', 'waiting_review', 'submitting', 'uncertain', 'published'].includes(x.state)).map((x) => x.publishedAt || x.dueAt);
+  const space = Math.min(10, 720 / Math.max(1, (await allJobs()).filter((j) => j.id === c.id).reduce((n, j) => n + j.postsPerDay, 0))) * MIN;
+  while (!o.manual && others.some((t) => Math.abs(t - post.dueAt) < space)) post.dueAt += space;
+  // The goal was changed or removed while this was being written.
+  const goal = c.goal && (await db.goals.get(c.goal.id));
+  if (c.goal && post.state !== 'dropped' && (!goal || contentOf(goal) !== contentOf(c.goal))) Object.assign(post, { state: 'expired', message: 'The goal was changed while this was being written.' });
   await db.posts.add(post);
   if (post.state === 'dropped') await sayDropped(post);
-  else await log('info', `Wrote a post for “${c.name}” about “${post.topicLabel}”${post.state === 'waiting_review' ? '. It waits for your approval' : ''}.`);
+  else if (post.state !== 'expired') await log('info', `Wrote a post for “${jobName(c)}” about “${post.topicLabel}”${post.state === 'waiting_review' ? '. It waits for your approval' : ''}.`);
   if (post.state === 'waiting_review') await notify(`review:${post.id}`, 'A post is ready for you', post.text.slice(0, 120));
   return post;
 }
 
 /* ---------- Sending ---------- */
 
+/** A tragedy that everybody talks about now. */
+const sadToday = async (now: number, except?: string) => (await db.topics.where('score').aboveOrEqual(80).toArray()).find((t) => t.voices >= 4 && now - t.firstSeen < 18 * HOUR && t.flags.some((f) => TRAGIC.includes(f)) && t.id !== except);
+/** Fixed times are the user's own choice, so posting hours do not limit them. */
+const openNow = (c: Job, p: Post, now: number) => !!windowAt(c.when === 'fixed' && !p.breaking ? { ...c, from: '00:00', to: '00:00' } : c, now)?.open;
+
+const mustAsk = (mode: Mode, c: Job) => mode === 'review' || (!!c.goal?.review && mode !== 'practice');
+/** The channel as the goal of this post uses it. */
+const withGoal = async (p: Post, c: Channel): Promise<Job> => jobOf(c, (p.goalId && (await db.goals.get(p.goalId))) || null);
 /** Checks made at the last moment. Returns false when the post must not go out now. */
-async function lastCheck(p: Post, c: Channel | undefined): Promise<boolean> {
+async function lastCheck(p: Post, c: Job | undefined): Promise<boolean> {
   const now = Date.now();
   // Nothing here may undo what the user did to the post in the meantime.
   const change = (d: Partial<Post>) => db.posts.where('id').equals(p.id).and((x) => x.state === 'scheduled' && x.text === p.text && !((x.holdUntil ?? 0) > Date.now())).modify(d);
   const end = async (state: Post['state'], message: string) => { if (await change({ state, message })) await log('info', `Not posted (“${p.topicLabel}”): ${message}`); return false; };
   if (!c) return end('expired', 'The channel was removed.');
   if (!c.enabled && !p.manual) return end('expired', 'The channel is turned off.');
+  if (p.goalId && !c.goal) return end('expired', 'The goal was removed.');
+  if (c.goal && c.goal.channelId !== p.channelId) return end('expired', 'The goal posts to another channel now.');
+  if (!p.manual && (c.goal ? !c.goal.enabled : c.normalOff)) return end('expired', c.goal ? 'The goal is turned off.' : 'Normal posts are turned off for this channel.');
   if (now - p.dueAt > (p.manual ? 6 * HOUR : LATE)) return end('expired', 'Its time passed while Autopost could not post.');
-  if (!p.manual && !windowAt(c, now)?.open) return end('expired', 'Outside posting hours.');
-  if (activeMode(await getSettings()) === 'review' && !p.approved) {
+  if (!p.manual && !openNow(c, p, now)) return end('expired', 'Outside posting hours.');
+  if (mustAsk(activeMode(await getSettings()), c) && !p.approved) {
     if (await change({ state: 'waiting_review' })) await notify(`review:${p.id}`, 'A post is ready for you', p.text.slice(0, 120));
     return false;
   }
   const topic = await db.topics.get(p.topicId);
+  const no = topic && unfit(c.goal?.kind, topic, styleOf(c, (await getSettings()).style));
+  if (no) return end('expired', no);
   if (topic && never(topic.flags)) return end('expired', 'Autopost never posts about this kind of story.');
   if (topic?.ignored && !p.manual) return end('expired', 'You ignored this topic.');
   if (!p.manual && CHEERFUL.includes(p.emotion)) {
-    const sad = (await db.topics.where('score').aboveOrEqual(80).toArray()).find((t) => t.voices >= 4 && now - t.firstSeen < 18 * HOUR && t.flags.some((f) => TRAGIC.includes(f)) && t.id !== p.topicId);
+    const sad = await sadToday(now, p.topicId);
     if (sad) return end('expired', `A cheerful post does not fit today: “${sad.label}”.`);
   }
   // News moved on since it was written: write it again with today's facts.
   if (topic && !p.manual && now - p.writtenAt > 40 * MIN) {
-    const newer = await db.items.where('topicId').equals(topic.id).filter((i) => i.firstSeenAt > p.writtenAt).count();
+    const kept = new Set((await db.sources.toArray()).filter((x) => x.goalOnly && !(c.goal?.scope === 'some' && c.goal.sourceIds.includes(x.id))).map((x) => x.id));
+    const newer = await db.items.where('topicId').equals(topic.id).filter((i) => i.firstSeenAt > p.writtenAt && !kept.has(i.sourceId)).count();
     if (newer) {
       const s = await getSettings();
       const k = (await candidates(c, s.style, now, topic.id))[0]; // Checks the rules again.
@@ -271,9 +316,11 @@ async function lastCheck(p: Post, c: Channel | undefined): Promise<boolean> {
 }
 /** Marks the post as being sent. Fails when it was changed, skipped or paused meanwhile. */
 const allowed = async (p: Post) => {
-  const [s, c, topic] = await Promise.all([getSettings(), db.channels.get(p.channelId), db.topics.get(p.topicId)]);
+  const [s, channel, topic] = await Promise.all([getSettings(), db.channels.get(p.channelId), db.topics.get(p.topicId)]);
+  const c = channel && (await withGoal(p, channel));
+  if (c && p.goalId && c.goal?.channelId !== p.channelId) return false;
   const mode = activeMode(s);
-  return !s.paused && !!c && mode !== 'practice' && (mode !== 'review' || !!p.approved) && (p.manual || (c.enabled && !!windowAt(c, Date.now())?.open && !topic?.ignored));
+  return !s.paused && !!c && mode !== 'practice' && (!mustAsk(mode, c) || !!p.approved) && (p.manual || (c.enabled && (c.goal ? c.goal.enabled : !c.normalOff) && openNow(c, p, Date.now()) && !topic?.ignored));
 };
 const claim = async (p: Post) => (await allowed(p)) && db.transaction('rw', db.posts, async () => {
   const cur = await db.posts.get(p.id);
@@ -318,7 +365,7 @@ async function practice(p: Post, c: Channel) {
 /** Pages with the official API, and webhooks. No window needed. */
 async function directWork() {
   for (const { p, c } of await due((x) => !x || !usesBrowser(x))) {
-    if (!(await lastCheck(p, c)) || !c) continue;
+    if (!(await lastCheck(p, c && (await withGoal(p, c)))) || !c) continue;
     if (activeMode(await getSettings()) === 'practice') { await practice(p, c); continue; }
     if (!(await claim(p))) continue;
     p.submittedAt = Date.now();
@@ -373,7 +420,7 @@ async function sendNext(): Promise<boolean> {
   if (!next) return false;
   const { p } = next;
   const c = next.c!;
-  if (!(await lastCheck(p, c))) return true;
+  if (!(await lastCheck(p, await withGoal(p, c)))) return true;
   if (activeMode(await getSettings()) === 'practice') { await practice(p, c); return true; }
   const started = Date.now();
   let clicked = false;

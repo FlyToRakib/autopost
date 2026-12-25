@@ -18,7 +18,7 @@ export async function saveResult(p: Post, e: { likes?: number; comments?: number
   const hours = STEPS[p.resultStep] ?? STEPS[STEPS.length - 1];
   const reading = { at: now, hours, likes: e.likes ?? 0, comments: e.comments ?? 0, shares: e.shares ?? 0 };
   const others = (await db.posts.where('channelId').equals(p.channelId).toArray())
-    .filter((x) => x.id !== p.id).flatMap((x) => x.results.filter((r) => r.hours === hours).map(total)).slice(-40);
+    .filter((x) => x.id !== p.id && (x.goalId ?? '') === (p.goalId ?? '')).flatMap((x) => x.results.filter((r) => r.hours === hours).map(total)).slice(-40);
   const usual = median(others);
   const ratio = others.length >= 3 ? total(reading) / Math.max(1, usual) : null;
   const step = p.resultStep + 1;
@@ -28,10 +28,12 @@ export async function saveResult(p: Post, e: { likes?: number; comments?: number
 
 /** Older results slowly count less: each new one moves the average by at least 5%. */
 async function teach(p: Post, ratio: number) {
+  // Each goal learns from its own posts: what works for jokes says little about news.
+  const owner = p.goalId || p.channelId;
   await db.transaction('rw', db.learnings, async () => {
     for (const feature of featuresOf(p)) {
-      const key = `${p.channelId}|${feature}`;
-      const old = (await db.learnings.get(key)) ?? { key, channelId: p.channelId, feature, value: 1, samples: 0 };
+      const key = `${owner}|${feature}`;
+      const old = (await db.learnings.get(key)) ?? { key, channelId: owner, feature, value: 1, samples: 0 };
       const samples = old.samples + 1;
       await db.learnings.put({ ...old, samples, value: old.value + (Math.min(ratio, 5) - old.value) / Math.min(samples, 20) });
     }

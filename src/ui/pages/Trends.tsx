@@ -14,6 +14,8 @@ const WHY: Record<keyof Signals, string> = { speed: 'How fast people react', spr
 /** Choose a channel and write a post now, for one topic or for the best one. */
 export function WriteNow({ topic, onClose, onDone }: { topic?: Topic; onClose: () => void; onDone: (id: string) => void }) {
   const channels = useLive(() => db.channels.toArray());
+  const goals = useLive(() => db.goals.toArray()) ?? [];
+  const [goal, setGoal] = useState('');
   const [id, setId] = useState('');
   const { busy, error, go } = useJob();
   const chosen = id || channels?.[0]?.id || '';
@@ -21,10 +23,11 @@ export function WriteNow({ topic, onClose, onDone }: { topic?: Topic; onClose: (
     <Modal title={topic ? `Post about “${topic.label}”` : 'Write a post now'} onClose={onClose}>
       {channels && !channels.length ? <p>Add a channel first. It is the place where posts go.</p> : (
         <div className="grid gap-4">
-          <Field label="Where"><select className="input" value={chosen} onChange={(e) => setId(e.target.value)}>{channels?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          {goals.length > 0 && <Field label="For"><select className="input" value={goal} onChange={(e) => setGoal(e.target.value)}><option value="">A normal post</option>{goals.map((g) => <option key={g.id} value={g.id}>The goal “{g.name}”, to {channels?.find((c) => c.id === g.channelId)?.name}</option>)}</select></Field>}
+          {!goal && <Field label="Where"><select className="input" value={chosen} onChange={(e) => setId(e.target.value)}>{channels?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>}
           <p className="text-mute">{topic ? 'Autopost writes and checks the post.' : 'Autopost chooses the best topic, writes the post and checks it.'} It then goes out in your current mode. This can take a few minutes.</p>
           {error && <p role="alert" className="text-bad">{error}</p>}
-          <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={!!busy} disabled={!chosen} onClick={() => void go('write', async () => onDone((await call('postNow', { channelId: chosen, topicId: topic?.id })).id), true)}>{busy ? 'Writing…' : 'Write it'}</Button></div>
+          <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={!!busy} disabled={!chosen} onClick={() => void go('write', async () => onDone((await call('postNow', { channelId: chosen, topicId: topic?.id, goalId: goal || undefined })).id), true)}>{busy ? 'Writing…' : 'Write it'}</Button></div>
         </div>
       )}
     </Modal>
@@ -32,7 +35,11 @@ export function WriteNow({ topic, onClose, onDone }: { topic?: Topic; onClose: (
 }
 
 function Details({ t }: { t: Topic }) {
-  const d = useLive(async () => ({ items: await db.items.where('topicId').equals(t.id).toArray(), sources: new Map((await db.sources.toArray()).map((s) => [s.id, s.name])) }), [t.id]);
+  const d = useLive(async () => {
+    const all = await db.sources.toArray();
+    const kept = new Set(all.filter((s) => s.goalOnly).map((s) => s.id));
+    return { items: (await db.items.where('topicId').equals(t.id).toArray()).filter((i) => !kept.has(i.sourceId)), sources: new Map(all.map((s) => [s.id, s.name])) };
+  }, [t.id]);
   if (!d) return <Loading rows={2} />;
   return (
     <div className="grid gap-5 border-t border-line px-5 py-4 md:grid-cols-2">
@@ -62,7 +69,7 @@ export function Trends({ go }: { go: Go }) {
   const [write, setWrite] = useState<Topic | null>(null);
   const [post, setPost] = useState('');
   const [shown, setShown] = useState(30);
-  const list = useLive(() => db.topics.orderBy('score').reverse().filter((t) => t.lastSeen > Date.now() - 2 * DAY).toArray());
+  const list = useLive(() => db.topics.orderBy('score').reverse().filter((t) => !t.hidden && t.lastSeen > Date.now() - 2 * DAY).toArray());
   const found = list?.filter((t) => !t.ignored && (!find || t.label.toLowerCase().includes(find.toLowerCase())));
   const ignore = async (t: Topic) => { await db.topics.update(t.id, { ignored: true }); toast('Autopost will not post about this', () => void db.topics.update(t.id, { ignored: false })); };
   return (

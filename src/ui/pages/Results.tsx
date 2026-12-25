@@ -47,6 +47,7 @@ export function Results() {
   const usual = posts.reduce((n, p) => n + total(p), 0) / Math.max(1, posts.length);
   const groups = new Map<string, number[]>();
   for (const p of posts) for (const f of featuresOf(p)) groups.set(f, [...(groups.get(f) ?? []), total(p)]);
+  for (const p of posts) { const f = `goal: ${p.goalName ?? 'Normal posts'}`; groups.set(f, [...(groups.get(f) ?? []), total(p)]); }
   const best = (kind: string) => [...groups].filter(([k]) => k.startsWith(`${kind}: `)).map(([k, v]) => ({ name: k.slice(kind.length + 2), n: v.length, ratio: v.reduce((a, b) => a + b, 0) / v.length / Math.max(1, usual) })).sort((a, b) => b.ratio - a.ratio).slice(0, 5);
   return (
     <Page title="Results" lead="What works for your readers in the last 30 days." action={d.channels.length > 1 ? <select aria-label="Channel" className="input-s" value={channel} onChange={(e) => setChannel(e.target.value)}><option value="">All channels</option>{d.channels.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select> : undefined}>
@@ -58,7 +59,7 @@ export function Results() {
             <details className="mt-2"><summary className="inline-block rounded-md text-xs font-medium text-mute underline">Show as table</summary><table className="mt-2 w-full max-w-md text-left text-xs"><thead><tr className="text-mute"><th className="py-1 font-medium">Day</th><th className="font-medium">Posts</th><th className="font-medium">Average</th></tr></thead><tbody>{points.map((p) => <tr key={p.at} className="border-t border-line tabular-nums"><td className="py-1">{new Date(p.at).toLocaleDateString()}</td><td>{p.posts}</td><td>{number(Math.round(p.value))}</td></tr>)}</tbody></table></details>
           </Card>
           <div className="grid gap-4 sm:grid-cols-2">
-            {([['topic', 'Best topics'], ['emotion', 'Best emotions'], ['angle', 'Best kinds of post'], ['time', 'Best time of day']] as const).map(([k, title]) => (
+            {([['topic', 'Best topics'], ['emotion', 'Best emotions'], ['angle', 'Best kinds of post'], ['time', 'Best time of day'], ...(posts.some((p) => p.goalName) ? [['goal', 'Goals compared'] as const] : [])] as const).map(([k, title]) => (
               <Card key={k} title={title}>
                 {best(k).length ? <ul className="grid gap-2">{best(k).map((b) => <li key={b.name} className="flex justify-between gap-3"><span><span className="capitalize">{b.name}</span> <span className="text-xs text-mute">({b.n} post{b.n === 1 ? '' : 's'})</span></span><span className="tabular-nums">{b.ratio >= 1 ? '+' : ''}{Math.round((b.ratio - 1) * 100)}%</span></li>)}</ul> : <p className="text-mute">Not known yet.</p>}
               </Card>

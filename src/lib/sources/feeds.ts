@@ -5,7 +5,7 @@ const arr = <T>(v: T | T[] | undefined): T[] => (v === undefined ? [] : Array.is
 const str = (v: any): string => (v == null ? '' : typeof v === 'object' ? str(v['#text'] ?? '') : String(v)).trim();
 const date = (v: any) => Date.parse(str(v)) || null;
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', zwnj: '\u200c', zwj: '\u200d', ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', hellip: '…' };
 const decode = (s: string) =>
   s.replace(/&(#x?[\da-f]+|\w+);/gi, (m, e: string) => {
     if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? m;

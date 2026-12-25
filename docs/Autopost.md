@@ -1,6 +1,6 @@
 # Autopost: complete project plan
 
-Version 1.1 of the plan, 2026-12-24. Status: version 1 is built; see the README for use and tests.
+Version 1.2 of the plan, 2026-12-25. Status: version 1 and Goals are built; see the README for use and tests.
 
 **Autopost is a Chrome extension that watches the sources you choose, finds the topic people care about most right now, writes a post about it, and publishes it to your Facebook Page, Group or profile without you.**
 
@@ -14,7 +14,7 @@ Contents:
 [5 Architecture](#5-architecture) ·
 [6 Scraper](#6-scraper) ·
 [7 Trend engine](#7-trend-engine) ·
-[8 AI brain](#8-ai-brain) ·
+[8 AI brain](#8-ai-brain) (with [Goals](#goals)) ·
 [9 AI access](#9-ai-access) ·
 [10 Token budget](#10-token-budget) ·
 [11 Guard](#11-the-guard-checks-before-every-post) ·
@@ -433,6 +433,44 @@ The AI makes two decisions in two short calls. Both must return JSON that matche
 
 Photos from sources are **not** reused. They belong to the newspaper or photographer.
 
+### Goals
+
+A channel posts about the strongest topics in one style. A **goal** adds a second kind of post with its own purpose, for example political humour to a profile, or a prediction to a Page. With no goal, everything works as described above.
+
+| A goal decides | Choices |
+| --- | --- |
+| Which stories | All sources, or only the chosen ones |
+| How it picks | The strongest topics, or every good new story (newest first, at most 24 hours old) |
+| What about | Any topic, chosen subjects, or the user's own words. This is strict: other stories are left out |
+| Kind of post | Normal, funny (a joke or meme in words), or prediction |
+| Style | Its own voice, language, length and emotions, and an instruction in the user's own words |
+| Where and when | One channel, its own number a day, times, days and hours, or "when a new story appears" |
+| Approval | "Ask me before each post", also in Autopilot |
+
+**What stays shared**
+
+- **Reading.** Goals never open a site. There is one reader and one pool of stories. A source used by three goals is read once, at the shortest time that any of them asks for. A goal never makes a source slower. A Facebook source on the shared pace keeps taking turns with the others, but does not wait longer than the goal asks.
+- **Facts.** A goal with its own sources takes its stories only from them, but the other sources still confirm facts and show how big a story is.
+- **The channel.** One story is used once on a channel, whichever goal wrote it. Posts of different goals keep about 10 minutes between them, and the channel can have one limit for everything together.
+- **Tokens.** Still one decision and one writing step for each post, plus a second look for funny posts and predictions. Goals with chosen subjects, jokes and predictions may also need up to three short calls that name new stories; each story is named once. A story that a goal has left out is not offered to the AI for that goal again.
+
+**What is separate:** the timing and what is learned. What works for jokes says little about news.
+
+A source can be marked **only for goals**. It is read as usual, but it does not count as a trend and normal posts never use it. The normal posts of a channel can also be turned off, so that only goals post there.
+
+**Extra rules, checked in code**
+
+| Kind | Never about | Also |
+| --- | --- | --- |
+| Funny | Death, disaster, crime, courts, illness, children, religion, ethnic groups | Politics only when the user turns it on; no invented words from a real person; no jokes at all while a tragedy is the big news of the day |
+| Prediction | The same areas | Must say that it is a guess; must not sound certain; a new number is allowed only inside a sentence that is a guess; no guess about an election, court or crime result |
+
+A joke or prediction is made only about a story that the AI has already named and checked for these areas. If the AI refuses a story for a goal, only that goal leaves it out.
+
+If a goal is changed, posts written for its old settings are removed. If its channel or sources are gone, it stops and says why. It never turns to all sources by itself.
+
+Picture memes are not made yet; they belong to "Images" above.
+
 ---
 
 ## 9. AI access
@@ -597,7 +635,7 @@ If Chrome closes between the click and the confirmation, the post becomes `uncer
 | Posts per day | Any number, for each channel |
 | When | AI chooses; spread evenly; fixed times; or random inside windows |
 | Gap between posts | Automatic, or the user's own range such as 5 to 15 min |
-| Posting hours | Per weekday, with random start and finish |
+| Posting hours | Per weekday, with random start and finish. Fixed times are the user's own choice, so only the weekday limits them |
 | Busy hours | More posts in chosen hours, such as 19:00 to 22:00 |
 | When there are not enough strong topics | Post fewer (default), accept a lower score, or use everyday topics |
 
@@ -670,7 +708,7 @@ How it learns:
 
 ### Navigation
 
-Eight pages in two groups, in a left sidebar:
+Nine pages in two groups, in a left sidebar:
 
 | Group | Page | Question it answers |
 | --- | --- | --- |
@@ -680,6 +718,7 @@ Eight pages in two groups, in a left sidebar:
 | | **Results** | What is working? |
 | Setup | **Sources** | Where does it read? |
 | | **Channels** | Where does it post, how often and when? |
+| | **Goals** | Which other kinds of posts should it make? |
 | | **AI & style** | Which AI, which voice, which emotions? |
 | | **Settings** | Startup, safety, data, backup |
 
@@ -750,6 +789,7 @@ The sentence, the number and the risk level change at once when a choice changes
 | Results | One line chart, then best topics, emotions and hours | None |
 | Sources | Reading speed, then a list with name, last read and health | Add source |
 | Channels | One card per channel | Add channel |
+| Goals | One card per goal with one sentence that says what it does. A new goal begins from a ready example and is one form with **Try it**, which writes a real sample and publishes nothing | New goal |
 | AI & style | AI account and backup order, voice, emotions, with a live sample post | Try a sample |
 | Settings | Short sections: Startup, Safety, Notifications, Data | None |
 
@@ -856,6 +896,8 @@ The defaults are cautious choices made for this plan, because Facebook does not 
 | Language | Same as channel | Any |
 | Length | 40 to 90 words | 10 to 300 |
 | Emoji / hashtags | Up to 2 / up to 2 | 0 to 5 |
+| Posts per day: each goal | 2, or 5 for "every new story" | Any number |
+| Lowest score for a goal | 35; 0 for chosen sources, because few sources give low scores | 0 to 90 |
 | Topic cooldown | 24 hours | Off to 7 days |
 | AI limit per day | No limit | Optional limit on calls or tokens |
 | After Chrome restarts | Continue | Continue or stay paused |
@@ -876,9 +918,10 @@ IndexedDB through Dexie, on the user's computer.
 | `snapshots` | itemId, at, reactions, comments, shares, views | 14 days |
 | `topics` | id, label, stage, score, signals, facts, firstSeen, lastSeen | 90 days |
 | `channels` | id, type, targetId, name, voice, rules, limits, health | Until deleted |
-| `posts` | id, channelId, topicId, state, text, angle, emotion, facts, link, times | Until deleted |
+| `goals` | id, name, idea, kind, scope, sourceIds, pick, categories, style, channelId, times and limits | Until deleted |
+| `posts` | id, channelId, goalId, topicId, state, text, angle, emotion, facts, link, times | Until deleted |
 | `results` | postId, at, reactions, comments, shares | Until deleted |
-| `learnings` | channelId, feature, value, samples, effect | Until reset |
+| `learnings` | channelId or goalId, feature, value, samples, effect | Until reset |
 | `aiCalls` | id, provider, task, tokens, estimated, ms, error | 30 days |
 | `jobs` | id, type, dueAt, state, attempts, leaseUntil | 7 days |
 | `activity` | at, level, message, refs | 30 days |

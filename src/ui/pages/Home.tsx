@@ -4,18 +4,20 @@ import { db, DAY } from '@/lib/db';
 import { COUNTED } from '@/lib/engine';
 import { isWeb, PROVIDERS, provider } from '@/ai/catalog';
 import { resumeFacebook } from '@/lib/facebook';
+import { jobName, jobsFrom, plannedToday, type Job } from '@/lib/goals';
 import { targetToday } from '@/lib/pace';
 import { activeMode, saveState, type Settings, type State } from '@/lib/settings';
 import { call } from '@/lib/actions';
 import { weigh } from '@/lib/trends';
-import type { Channel, Post } from '@/lib/types';
+import type { Channel, Goal, Post, Source } from '@/lib/types';
 import { ago, clock, day, number, STAGE, useLive, within } from '../data';
 import { Badge, Button, Card, Empty, Loading, Modal, useNow } from '../kit';
 import { PostModal, PostRow, skip } from '../Post';
 import type { Go } from '../App';
+import { trouble } from './Goals';
 
 /** The one most important thing that needs the user. */
-function attention(s: Settings, st: State, channels: Channel[], posts: Post[], go: Go): { text: string; action: ReactNode } | null {
+function attention(s: Settings, st: State, channels: Channel[], posts: Post[], goals: Goal[], sources: Source[], go: Go): { text: string; action: ReactNode } | null {
   if (st.stopUntil === -1) return { text: `${st.stopReason} Open Facebook, solve it there, then continue.`, action: <><Button onClick={() => void chrome.tabs.create({ url: 'https://www.facebook.com/' })}>Open Facebook</Button><Button kind="main" onClick={() => void resumeFacebook().then(() => call('tick'))}>Continue</Button></> };
   if (st.stopUntil > Date.now()) return { text: `${st.stopReason} It continues by itself at ${clock(st.stopUntil)}.`, action: null };
   const resting = s.ai.order.filter((id) => (st.aiRest[id]?.until ?? 0) > Date.now());
@@ -32,6 +34,8 @@ function attention(s: Settings, st: State, channels: Channel[], posts: Post[], g
   if (n) return { text: `${n === 1 ? 'One post needs' : `${n} posts need`} your attention.`, action: <Button kind="main" onClick={() => go('posts')}>See {n === 1 ? 'it' : 'them'}</Button> };
   const r = posts.filter((p) => p.state === 'waiting_review').length;
   if (r) return { text: `${r === 1 ? 'One post waits' : `${r} posts wait`} for your approval.`, action: <Button kind="main" onClick={() => go('posts')}>Review</Button> };
+  const idle = goals.find((g) => g.enabled && channels.some((c) => c.id === g.channelId && c.enabled) && trouble(g, sources, channels.find((c) => c.id === g.channelId)));
+  if (idle && sources.length) return { text: `The goal “${idle.name}” cannot post: ${trouble(idle, sources, channels.find((c) => c.id === idle.channelId))}`, action: <Button kind="main" onClick={() => go('goals')}>See goals</Button> };
   if (!channels.length) return { text: 'There is no place to post yet.', action: <Button kind="main" onClick={() => go('channels')}>Add a channel</Button> };
   return null;
 }
@@ -45,25 +49,27 @@ export function Home({ s, st, go }: { s: Settings; st: State; go: Go }) {
   const [open, setOpen] = useState('');
   const [log, setLog] = useState(false);
   const d = useLive(async () => {
-    const [channels, posts, topics, sources] = await Promise.all([db.channels.toArray(), db.posts.orderBy('dueAt').reverse().limit(400).toArray(), db.topics.orderBy('score').reverse().filter((t) => !t.ignored && t.lastSeen > Date.now() - 2 * DAY).limit(5).toArray(), db.sources.toArray()]);
-    return { channels, posts, topics, sources };
+    const [channels, posts, topics, sources] = await Promise.all([db.channels.toArray(), db.posts.orderBy('dueAt').reverse().limit(400).toArray(), db.topics.orderBy('score').reverse().filter((t) => !t.ignored && !t.hidden && t.lastSeen > Date.now() - 2 * DAY).limit(5).toArray(), db.sources.toArray()]);
+    return { channels, posts, topics, sources, goals: await db.goals.toArray() };
   });
   if (!d) return <Loading rows={5} />;
-  const { channels, posts, topics, sources } = d;
+  const { channels, posts, topics, sources, goals } = d;
   const name = (id: string) => channels.find((c) => c.id === id)?.name ?? 'Removed channel';
   const start = new Date(now).setHours(0, 0, 0, 0);
   const on = channels.filter((c) => c.enabled);
   const today = posts.filter((p) => p.dueAt >= start && p.dueAt < start + DAY && ['published', activeMode(s) === 'practice' ? 'practice' : '', 'uncertain', 'submitting', 'pending_approval'].includes(p.state)).length;
-  const target = on.reduce((n, c) => n + (c.days.includes(new Date(now).getDay()) ? targetToday(c, now) : 0), 0);
+  const jobs = jobsFrom(channels, goals);
+  const target = plannedToday(jobs, now);
+  const ofJob = (p: Post, j: Job) => p.channelId === j.id && (p.goalId ?? '') === (j.goal?.id ?? '');
   const waiting = posts.filter((p) => ['scheduled', 'submitting'].includes(p.state)).sort((a, b) => a.dueAt - b.dueAt)[0];
-  const slot = on.filter((c) => c.nextSlotAt > now - 60_000 && posts.filter((p) => p.channelId === c.id && COUNTED.includes(p.state) && (p.state !== 'practice' || activeMode(s) === 'practice') && p.dueAt >= start && p.dueAt < start + DAY).length < targetToday(c, now)).sort((a, b) => a.nextSlotAt - b.nextSlotAt)[0];
+  const slot = jobs.filter((c) => c.nextSlotAt > now - 60_000 && posts.filter((p) => ofJob(p, c) && COUNTED.includes(p.state) && (p.state !== 'practice' || activeMode(s) === 'practice') && p.dueAt >= start && p.dueAt < start + DAY).length < targetToday(c, now)).sort((a, b) => a.nextSlotAt - b.nextSlotAt)[0];
   const week = (a: number, b: number) => posts.filter((p) => p.publishedAt > a && p.publishedAt <= b).reduce((n, p) => n + (p.results.length ? weigh(p.results.at(-1)!) : 0), 0);
   const thisWeek = week(now - 7 * DAY, now);
   const lastWeek = week(now - 14 * DAY, now - 7 * DAY);
   const enabled = sources.filter((x) => x.enabled);
   const good = enabled.filter((x) => x.health !== 'problem').length;
   const latest = posts.filter((p) => ['published', 'practice'].includes(p.state)).sort((a, b) => b.publishedAt - a.publishedAt).slice(0, 4);
-  const card = attention(s, st, channels, posts, go);
+  const card = attention(s, st, channels, posts, goals, sources, go);
   const young = sources.length && now - Math.min(...sources.map((x) => x.createdAt)) < 3 * DAY;
   return (
     <div className="grid grid-cols-1 gap-4">
@@ -76,12 +82,12 @@ export function Home({ s, st, go }: { s: Settings; st: State; go: Go }) {
       <section className="card p-5">
         {waiting ? (
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="min-w-0"><p className="text-mute">{waiting.state === 'submitting' ? 'Posting now' : `Next post ${within(waiting.dueAt, now)}`}</p><p className="text-lg font-semibold">{waiting.topicLabel}</p><p className="text-mute">{name(waiting.channelId)} · <span className="capitalize">{waiting.angle}</span> · {waiting.emotion}</p></div>
+            <div className="min-w-0"><p className="text-mute">{waiting.state === 'submitting' ? 'Posting now' : `Next post ${within(waiting.dueAt, now)}`}</p><p className="text-lg font-semibold">{waiting.topicLabel}</p><p className="text-mute">{name(waiting.channelId)} · {waiting.goalName ?? <span className="capitalize">{waiting.angle}</span>} · {waiting.emotion}</p></div>
             <div className="flex gap-2"><Button onClick={() => setOpen(waiting.id)}>Preview</Button>{waiting.state === 'scheduled' && <Button onClick={() => void skip(waiting)}>Skip</Button>}</div>
           </div>
         ) : (
           <><p className="text-mute">Next post</p><p className="text-lg font-semibold">{s.paused ? 'Paused' : slot ? within(slot.nextSlotAt, now).replace(/^in /, 'In about ') : on.length ? (today >= target && target ? 'Done for today' : 'Waiting for a strong topic') : 'No channel is on'}</p>
-            <p className="text-mute">{slot && !s.paused ? `${slot.name}. The topic is chosen a few minutes before, so it is fresh.` : on.length ? 'Autopost keeps reading your sources.' : 'Add a channel to start posting.'}</p></>
+            <p className="text-mute">{slot && !s.paused ? `${slot.goal ? `“${jobName(slot)}”` : slot.name}. The topic is chosen a few minutes before, so it is fresh.` : on.length ? 'Autopost keeps reading your sources.' : 'Add a channel to start posting.'}</p></>
         )}
       </section>
       <div className="grid gap-4 sm:grid-cols-3">

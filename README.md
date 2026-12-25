@@ -16,6 +16,18 @@ npm install && npm run build
 
 Before setup, sign in to Facebook and to your AI (ChatGPT, Gemini, Claude, DeepSeek or Qwen) in the same Chrome. Choose **Practice** first to see everything run without publishing.
 
+## Goals
+
+Without any goal, Autopost posts about the strongest topics in your style. Add a **goal** for another kind of post, for example:
+
+- political humour from all sources to your own profile;
+- a funny post for each new story of one Facebook Page, to your group;
+- a daily prediction to your Page.
+
+Open **Goals**, choose a ready example, pick the sources, the style and the channel, press **Try it** to see a real sample, and start it. It then runs by itself. Each source is read once, however many goals use it, and a channel never gets one story twice.
+
+Memes are text only. Jokes and predictions are never made about deaths, disasters, crime, courts, illness, children or religion, and jokes about politics are made only when you turn them on.
+
 ## Good to know
 
 - **Risk:** Facebook's rules do not allow automatic reading and posting through a browser, and Facebook may limit or close an account that does it. Use an account you can afford to lose, or the official Pages API channel.
@@ -42,6 +54,7 @@ Each post is sent as JSON with `event`, `id`, `text`, `topic`, `angle`, `emotion
 | --- | --- |
 | `src/lib/reader.ts`, `trends.ts` | Collecting and scoring |
 | `src/lib/brain.ts`, `guard.ts` | Choosing, writing and checking |
+| `src/lib/goals.ts` | What a goal may use, and saving goals |
 | `src/lib/engine.ts`, `facebook.ts`, `channels.ts` | Timing, publishing, results |
 | `src/facebook/composer.ts` | The Facebook post form |
 | `src/ai` | AI accounts and API keys. `web/revoye` is copied; see its `SOURCE.md` |

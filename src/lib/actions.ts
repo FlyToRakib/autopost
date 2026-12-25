@@ -2,15 +2,16 @@ import { ask } from '@/ai/router';
 import { isWeb, provider } from '@/ai/catalog';
 import { AiError } from '@/ai/errors';
 import { NoAi } from '@/ai/router';
-import { candidates, decide, labelTopics, newPost, write } from './brain';
+import { decide, namedCandidates, newPost, write } from './brain';
 import { newChannel, pageInfo, sendWebhook } from './channels';
 import { db } from './db';
+import { jobOf, type Job } from './goals';
 import { prepare, recover, tick } from './engine';
 import { identify, visit } from './facebook';
 import { countVisit, collect, politeWait, readSource, rescore } from './reader';
 import { getSettings, saveState, type ProviderId } from './settings';
 import { newSource } from './sources';
-import type { Channel, Collected, Post, Source } from './types';
+import type { Channel, Collected, Goal, Post, Source } from './types';
 
 /** What the dashboard and popup can ask the engine to do. */
 export interface Actions {
@@ -22,8 +23,9 @@ export interface Actions {
   previewSource: { in: { source: Pick<Source, 'kind' | 'url' | 'place' | 'name'> }; out: { name: string; items: Collected[] } };
   readNow: { in: { id: string }; out: void };
   gather: { in: undefined; out: number };
-  sample: { in: { count: number; channelId?: string }; out: Post[] };
-  postNow: { in: { channelId: string; topicId?: string }; out: Post };
+  rescore: { in: undefined; out: void };
+  sample: { in: { count: number; channelId?: string; goal?: Goal }; out: Post[] };
+  postNow: { in: { channelId: string; topicId?: string; goalId?: string }; out: Post };
   testWebhook: { in: { channel: Channel }; out: void };
 }
 type Handlers = { [K in keyof Actions]: (i: Actions[K]['in']) => Promise<Actions[K]['out']> };
@@ -82,16 +84,24 @@ export const handlers: Handlers = {
     await rescore();
     return db.topics.count();
   },
+  /** Scores again at once, after a source was kept for goals or given back. */
+  async rescore() { await rescore(); },
   /** Writes sample posts from today's topics. They are shown, never saved or published. */
-  async sample({ count, channelId }) {
+  async sample({ count, channelId, goal }) {
     const { style } = await getSettings();
-    const c = (channelId ? await db.channels.get(channelId) : (await db.channels.toArray())[0]) ?? newChannel('page', { name: 'My Page', url: '', targetId: '', secret: '' });
-    const lenient = { ...c, minScore: 0, fill: true, postsPerTopic: 5 };
-    let list = await candidates(lenient, style, Date.now());
-    if (!list.length) throw new Error('No topics yet. Add more sources, or wait a few minutes.');
-    const unnamed = list.map((k) => k.topic).filter((t) => !t.labelled);
-    if (unnamed.length) { await labelTopics(unnamed, style.language); list = await candidates(lenient, style, Date.now()); }
-    const { picks } = await decide(lenient, style, list, count, true);
+    const c = (channelId || goal ? await db.channels.get(channelId ?? goal!.channelId) : (await db.channels.toArray())[0]) ?? newChannel('page', { name: 'My Page', url: '', targetId: '', secret: '' });
+    if (goal?.scope === 'some') {
+      // A source that was just added has nothing yet: read it once now.
+      const unread = (await db.sources.bulkGet(goal.sourceIds)).filter((x): x is Source => !!x?.enabled && !x.lastReadAt).slice(0, 3);
+      for (const x of unread) { const t = Date.now(); await readSource(x); if (x.kind === 'facebook') await countVisit((await getSettings()).reading, t); }
+      if (unread.length) await rescore();
+    }
+    const lenient: Job = { ...jobOf(c, goal ?? null), minScore: 0, postsPerTopic: 5 };
+    if (!goal) lenient.fill = true;
+    const list = await namedCandidates(lenient, style, Date.now(), undefined, !!goal);
+    if (!list.length) throw new Error(goal ? 'Nothing fits this goal today. Try more sources, other topics, or wait for new posts. Serious news needs two sources, and private groups and profiles are never used as facts.' : 'No topics yet. Add more sources, or wait a few minutes.');
+    const { picks, why } = await decide(lenient, style, list, count, !goal);
+    if (!picks.length) throw new Error(`The AI found nothing that fits this goal${why ? `: ${why}` : '.'}`);
     const out: Post[] = [];
     for (const p of picks) {
       const k = list.find((x) => x.topic.id === p.topicId)!;
@@ -101,9 +111,11 @@ export const handlers: Handlers = {
     if (!out.length) throw new Error('Today’s topics are all in areas you chose never to post about. Try again later.');
     return out;
   },
-  async postNow({ channelId, topicId }) {
-    const c = await db.channels.get(channelId);
-    if (!c) throw new Error('Choose a channel first.');
+  async postNow({ channelId, topicId, goalId }) {
+    const goal = goalId ? await db.goals.get(goalId) : null;
+    const channel = await db.channels.get(goal?.channelId ?? channelId);
+    if (!channel || (goalId && !goal)) throw new Error('Choose a channel first.');
+    const c = jobOf(channel, goal ?? null);
     const p = await prepare(c, Date.now(), { only: topicId, manual: true });
     if (!p) throw new Error('No topic is ready yet.');
     void tick();

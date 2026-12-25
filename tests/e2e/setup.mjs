@@ -71,6 +71,9 @@ await step('the first post goes out by itself and is confirmed', async () => {
   const [c] = await b.all('channels');
   await b.put('channels', [{ ...c, from: '00:00', to: '00:00', nextSlotAt: Date.now() + 1000 }]);
   await b.call('tick');
+  // By day the engine has already planned the first post for some minutes from now: bring it forward.
+  await b.until(`new Promise(ok=>{const q=indexedDB.open('autopost');q.onsuccess=()=>{let n=0;const t=q.result.transaction('posts','readwrite');const s=t.objectStore('posts');s.getAll().onsuccess=e=>{for(const p of e.target.result){n++;if(p.state==='scheduled')s.put({...p,dueAt:Date.now()})}};t.oncomplete=()=>{q.result.close();ok(n>0)}}})`, 40_000, 'the first post to be written');
+  await b.call('tick');
   await b.until(`document.body.innerText.includes('Published')`, 75_000, 'a published post on Home');
   check(state.clicks === 1 && state.posts.filter((p) => p.place === 'page').length === 1, `clicks ${state.clicks}`);
   const p = (await b.all('posts')).find((x) => x.state === 'published');

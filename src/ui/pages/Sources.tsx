@@ -2,9 +2,10 @@ import { Globe, MoreVertical, Newspaper, Plus, RefreshCw, Rss, TrendingUp } from
 import { useState } from 'react';
 import { call } from '@/lib/actions';
 import { db, deleteSource, HOUR } from '@/lib/db';
+import { jobsFrom, plannedToday } from '@/lib/goals';
 import { capacity, forecast, gapOf, PACES } from '@/lib/pace';
 import { PACKS, type Pack } from '@/lib/packs';
-import { DEFAULTS, getSettings, saveSettings, type Reading, type Settings } from '@/lib/settings';
+import { ALL_DAYS, DEFAULTS, getSettings, saveSettings, type Reading, type Settings } from '@/lib/settings';
 import { detect, KINDS, newSource, permissionFor } from '@/lib/sources';
 import type { Collected, Source, SourceKind } from '@/lib/types';
 import { ago, ask, change, changeSource, number, span, useLive } from '../data';
@@ -62,7 +63,7 @@ export function ReadingSpeed({ s, facebook, posts }: { s: Settings; facebook: nu
 }
 
 /** One field: paste a link. The rest is found out. */
-export function AddSource({ s, onDone }: { s: Settings; onDone?: () => void }) {
+export function AddSource({ s, onDone }: { s: Settings; onDone?: (x?: Source) => void }) {
   const [text, setText] = useState('');
   const [seen, setSeen] = useState<{ d: ReturnType<typeof detect>; items: Collected[] } | null>(null);
   const { busy, error, go, setError } = useJob();
@@ -75,12 +76,13 @@ export function AddSource({ s, onDone }: { s: Settings; onDone?: () => void }) {
     setSeen({ d: { ...d, name: r.name }, items: r.items });
   }, true);
   const add = async () => {
-    await db.sources.add({ ...newSource(seen!.d), nextAt: Date.now() + (seen!.d.kind === 'facebook' ? 60_000 : 0) });
+    const x = { ...newSource(seen!.d), nextAt: Date.now() + (seen!.d.kind === 'facebook' ? 60_000 : 0) };
+    await db.sources.add(x);
     toast(`Added “${seen!.d.name}”`);
     setText('');
     setSeen(null);
     void call('tick');
-    onDone?.();
+    onDone?.(x);
   };
   return (
     <div className="grid gap-4">
@@ -122,6 +124,7 @@ function Edit({ x, onClose }: { x: Source; onClose: () => void }) {
         <Field label="Read every" help={s.kind === 'facebook' ? 'Empty (0) uses the shared reading speed.' : `Minutes. 0 uses the default, ${KINDS[s.kind].everyMin} minutes.`}><Box type="number" min={0} max={1440} value={s.everyMin} onSave={(v) => void changeSource(s, { everyMin: Number(v), nextAt: Date.now() })} className="input-s w-24" /></Field>
         {s.kind === 'facebook' && <SwitchRow title="Important" help="Read more often than the others." on={s.important} onChange={(important) => void changeSource(s, { important })} />}
         {s.kind !== 'trends' && s.place !== 'group' && s.place !== 'profile' && <SwitchRow title="Use its posts as facts" help="Off: only to see what is trending." on={s.use === 'facts'} onChange={(v) => void changeSource(s, { use: v ? 'facts' : 'trends' })} />}
+        {s.kind !== 'trends' && <SwitchRow title="Only for goals" help="Goals that chose this source use it. Normal trending posts and Trends do not." on={!!s.goalOnly} onChange={(goalOnly) => void changeSource(s, { goalOnly }).then(() => call('rescore'))} />}
         <a href={s.url} target="_blank" rel="noreferrer" className="break-all text-xs text-mute underline">{s.url}</a>
         <div className="flex justify-between"><Button kind="danger" onClick={() => setDel(true)}>Delete</Button><Button kind="main" onClick={onClose}>Done</Button></div>
       </div>
@@ -135,11 +138,11 @@ export function Sources({ s }: { s: Settings }) {
   const [edit, setEdit] = useState<Source | null>(null);
   const [busy, setBusy] = useState('');
   const { go } = useJob();
-  const d = useLive(async () => ({ list: await db.sources.orderBy('id').toArray(), channels: await db.channels.toArray() }));
+  const d = useLive(async () => ({ list: await db.sources.orderBy('id').toArray(), channels: await db.channels.toArray(), goals: await db.goals.toArray() }));
   if (!d) return <Loading rows={6} />;
   const list = [...d.list].sort((a, b) => a.createdAt - b.createdAt);
   const facebook = list.filter((x) => x.kind === 'facebook' && x.enabled).length;
-  const posts = d.channels.filter((c) => c.enabled && ['page', 'group', 'profile'].includes(c.type)).reduce((n, c) => n + c.postsPerDay, 0);
+  const posts = plannedToday(jobsFrom(d.channels.filter((c) => ['page', 'group', 'profile'].includes(c.type)).map((c) => ({ ...c, slowStartDays: 0, days: ALL_DAYS })), d.goals.map((g) => ({ ...g, days: ALL_DAYS }))), Date.now());
   const readNow = (x: Source) => { setBusy(x.id); void go('read', async () => { await call('readNow', { id: x.id }); toast(`Read “${x.name}”`); }).then(() => setBusy('')); };
   return (
     <Page title="Sources" lead="Where Autopost reads the news and what people talk about." action={<Button kind="main" icon={Plus} onClick={() => setAdd(true)}>Add source</Button>}>
@@ -149,7 +152,7 @@ export function Sources({ s }: { s: Settings }) {
             {list.map((x) => (
               <div key={x.id} className="flex items-center gap-3 px-5 py-3">
                 <SourceIcon kind={x.kind} />
-                <div className="min-w-0 flex-1"><p className="truncate font-medium">{x.name}</p><p className="text-xs text-mute">{KINDS[x.kind].label}{x.place ? ` ${x.place}` : ''} · {!x.enabled ? 'Off' : x.lastReadAt ? `read ${ago(x.lastReadAt, now)}` : 'not read yet'}{x.enabled && x.lastFound > 0 && ` · ${x.lastFound} posts`}</p>{x.message && <p className={`text-xs ${x.health === 'problem' ? 'text-bad' : 'text-warn'}`}>{x.message}</p>}</div>
+                <div className="min-w-0 flex-1"><p className="truncate font-medium">{x.name}</p><p className="text-xs text-mute">{KINDS[x.kind].label}{x.place ? ` ${x.place}` : ''} · {!x.enabled ? 'Off' : x.lastReadAt ? `read ${ago(x.lastReadAt, now)}` : 'not read yet'}{x.enabled && x.lastFound > 0 && ` · ${x.lastFound} posts`}{x.goalOnly && (d.goals.some((g) => g.scope === 'some' && g.sourceIds.includes(x.id)) ? ' · only for goals' : ' · only for goals, but no goal uses it')}</p>{x.message && <p className={`text-xs ${x.health === 'problem' ? 'text-bad' : 'text-warn'}`}>{x.message}</p>}</div>
                 <span className="hidden sm:block">{x.health === 'problem' ? <Badge tone="bad">Problem</Badge> : x.enabled && x.lastReadAt > now - 24 * HOUR && !x.message ? <Badge tone="good">Working</Badge> : null}</span>
                 <Button kind="ghost" aria-label={`Read ${x.name} now`} title="Read now" icon={RefreshCw} busy={busy === x.id} onClick={() => readNow(x)} />
                 <Button kind="ghost" aria-label={`Settings of ${x.name}`} title="Settings" icon={MoreVertical} onClick={() => setEdit(x)} />

@@ -59,6 +59,9 @@ await step('results are read and shown', async () => {
   check(r?.likes === 40 && r.comments === 12 && r.shares === 3, `read ${JSON.stringify(r)}`);
 });
 await step('practice publishes nothing', async () => {
+  // By day the new channels post by themselves too and use up the six stories.
+  await b.put('channels', (await b.all('channels')).map((c) => ({ ...c, nextSlotAt: Date.now() + 9e6 })));
+  await fresh();
   await b.setStore('settings', { mode: 'practice' });
   const n = state.clicks;
   const p = await b.call('postNow', { channelId: 'c_page' });

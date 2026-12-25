@@ -129,15 +129,17 @@ export const Problem = ({ children }: { children: ReactNode }) => (children ? <p
 /** The sentence that says what a setting will do. */
 export const Effect = ({ children }: { children: ReactNode }) => <p aria-live="polite" className="rounded-lg bg-bg px-3 py-2">{children}</p>;
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide, unsaved }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; unsaved?: () => boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Chrome closes a dialog by force after repeated Escape presses, so the key is also handled here.
+  const leave = () => { if (!unsaved?.() || confirm('Close without saving your changes?')) onClose(); };
   useEffect(() => { if (!ref.current?.open) ref.current?.showModal(); }, []);
   return (
-    <dialog ref={ref} aria-label={title} onClose={onClose} onMouseDown={(e) => e.target === ref.current && onClose()} className={`max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-line bg-panel p-0 text-ink ${wide ? 'max-w-3xl' : 'max-w-lg'}`}>
+    <dialog ref={ref} aria-label={title} onClose={onClose} onCancel={(e) => { if (e.target === ref.current) { e.preventDefault(); leave(); } }} onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); leave(); } }} onMouseDown={(e) => e.target === ref.current && leave()} className={`max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-line bg-panel p-0 text-ink ${wide ? 'max-w-3xl' : 'max-w-lg'}`}>
       <div className="p-6">
         <div className="mb-4 flex items-start justify-between gap-4">
           <h2 className="text-lg font-semibold">{title}</h2>
-          <button type="button" aria-label="Close" onClick={onClose} className="-m-1.5 rounded-lg p-1.5 text-mute hover:bg-soft hover:text-ink"><X size={18} aria-hidden /></button>
+          <button type="button" aria-label="Close" onClick={leave} className="-m-1.5 rounded-lg p-1.5 text-mute hover:bg-soft hover:text-ink"><X size={18} aria-hidden /></button>
         </div>
         {children}
       </div>

@@ -29,7 +29,7 @@ export function PostRow({ p, channel, onOpen }: { p: Post; channel: string; onOp
       <button type="button" onClick={onOpen} className="min-w-0 flex-1 basis-60 rounded-md text-left">
         <span className="block truncate font-medium">{p.topicLabel}</span>
         <span className="block truncate text-mute">{p.text.replace(/\s+/g, ' ')}</span>
-        <span className="block text-xs text-mute">{channel} · {p.state === 'scheduled' ? within(p.dueAt, now) : `${day(whenOf(p))} ${clock(whenOf(p))}`}{last && ` · ${number(last.likes)} likes, ${number(last.comments)} comments, ${number(last.shares)} shares`}</span>
+        <span className="block text-xs text-mute">{channel}{p.goalName && ` · ${p.goalName}`} · {p.state === 'scheduled' ? within(p.dueAt, now) : `${day(whenOf(p))} ${clock(whenOf(p))}`}{last && ` · ${number(last.likes)} likes, ${number(last.comments)} comments, ${number(last.shares)} shares`}</span>
         {p.message && p.state !== 'practice' && <span className={`block text-xs ${p.state === 'needs_attention' || p.state === 'published' ? 'text-bad' : 'text-mute'}`}>{p.message}</span>}
       </button>
       <PostBadge p={p} />
@@ -48,7 +48,7 @@ export function PostBody({ p, brief }: { p: Post; brief?: boolean }) {
       <div>
         <h3 className="mb-1 font-semibold">Why this post?</h3>
         <p>{p.reason || 'It was the strongest topic at that time.'}</p>
-        <p className="text-mute"><span className="capitalize">{p.angle}</span> post · feeling: {p.emotion} · topic score {p.score} of 100{p.provider && ` · written by ${p.provider}`}</p>
+        <p className="text-mute">{!p.kind || p.kind === 'normal' ? <><span className="capitalize">{p.angle}</span> post</> : p.kind === 'funny' ? 'Funny post' : 'Prediction'}{p.goalName && ` · goal: ${p.goalName}`} · feeling: {p.emotion} · topic score {p.score} of 100{p.provider && ` · written by ${p.provider}`}</p>
       </div>
       <div>
         <h3 className="mb-1 font-semibold">Checks</h3>

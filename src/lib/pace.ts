@@ -101,6 +101,12 @@ const inHours = (from: string, to: string, at: number) => {
 
 /** When the next post may go out. `last` is the previous post or slot, 0 for a new channel. */
 export function nextSlot(c: Slots, last: number, now: number, random = Math.random): number | null {
+  if (c.when === 'new') {
+    // Ready as soon as the short gap after the last post is over.
+    const at = Math.max(now, last + Math.max(5, c.gapMin ? between([c.gapMin, Math.max(c.gapMin, c.gapMax)], random) : 15) * 60_000);
+    const w = windowAt(c, at);
+    return w && Math.max(at, w.start);
+  }
   if (c.when === 'fixed') {
     const base = new Date(now);
     for (let i = 0; i <= 7; i++) {

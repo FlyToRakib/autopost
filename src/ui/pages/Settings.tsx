@@ -59,7 +59,7 @@ export function Settings({ s }: { s: S }) {
         </div>
         <p className="mt-2 text-xs text-mute">All data stays in this browser. A backup never holds keys, tokens or secrets.</p>
       </Card>
-      {wipe && <Confirm title="Delete everything?" text="Sources, channels, topics, post history, keys and settings are deleted from this browser. Posts on Facebook stay. This cannot be undone." action="Delete everything" onYes={() => void (async () => { await Promise.all(db.tables.map((t) => t.clear())); await chrome.storage.local.clear(); await getSettings(); location.hash = ''; location.reload(); })()} onClose={() => setWipe(false)} />}
+      {wipe && <Confirm title="Delete everything?" text="Sources, channels, goals, topics, post history, keys and settings are deleted from this browser. Posts on Facebook stay. This cannot be undone." action="Delete everything" onYes={() => void (async () => { await Promise.all(db.tables.map((t) => t.clear())); await chrome.storage.local.clear(); await getSettings(); location.hash = ''; location.reload(); })()} onClose={() => setWipe(false)} />}
     </Page>
   );
 }

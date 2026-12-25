@@ -7,6 +7,7 @@ import { KINDS } from './sources';
 import { collectFeed, get, parseTrends } from './sources/feeds';
 import * as page from './sources/page';
 import { sleep } from './async';
+import { paced, type Paced } from './goals';
 import { clean, tokensOf } from './text';
 import { assign, itemTokens, learnNormal, measured, score, weigh, WINDOW } from './trends';
 import { openLane, run, withWindow } from './window';
@@ -82,8 +83,12 @@ async function placeInTopics(fresh: Item[], now: number) {
   });
 }
 
+/** When topics were scored last: what is newer than this has just arrived. */
+let scoredAt = 0;
 /** Scores every topic of the last two days again. No AI, no cost. */
 export async function rescore(now = Date.now()): Promise<Topic[]> {
+  const since = scoredAt || now - 5 * MIN;
+  scoredAt = now;
   const [topics, sources, items, snaps] = await Promise.all([
     db.topics.where('lastSeen').above(now - WINDOW).toArray(), db.sources.toArray(),
     db.items.where('lastSeenAt').above(now - WINDOW).toArray(), db.snapshots.where('at').above(now - WINDOW).toArray(),
@@ -93,11 +98,20 @@ export async function rescore(now = Date.now()): Promise<Topic[]> {
   const byTopic = Map.groupBy(items.filter((i) => i.topicId), (i) => i.topicId!);
   const byItem = Map.groupBy(snaps, (s: Snapshot) => s.itemId);
   const all = new Map(sources.map((s) => [s.id, s]));
-  const scored = topics.filter((t) => byTopic.has(t.id)).map((t) => score(t, { items: byTopic.get(t.id)!, snaps: byItem, sources: all, searches, trendsOn: searches.length > 0, now }));
+  const scored = topics.filter((t) => byTopic.has(t.id)).map((t) => {
+    // Sources kept for one goal do not make a trend.
+    const every = byTopic.get(t.id)!;
+    const open = every.filter((i) => !all.get(i.sourceId)?.goalOnly);
+    const r = score(t, { items: open.length ? open : every, snaps: byItem, sources: all, searches, trendsOn: searches.length > 0, now });
+    return { ...r, hidden: !open.length, sourceIds: [...new Set(every.map((i) => i.sourceId))] };
+  });
   // Only the measured fields are written, so a name given by the AI meanwhile is not lost.
   await db.transaction('rw', db.topics, async () => {
-    for (const t of scored) await db.topics.update(t.id, { score: t.score, peakScore: t.peakScore, stage: t.stage, signals: t.signals, voices: t.voices, sourceIds: t.sourceIds });
+    for (const t of scored) await db.topics.update(t.id, { score: t.score, peakScore: t.peakScore, stage: t.stage, signals: t.signals, voices: t.voices, sourceIds: t.sourceIds, hidden: t.hidden });
   });
+  // A goal that waits for something new from these sources looks now, not at its next turn. Its gap after the last post still holds.
+  const fresh = new Set(items.filter((i) => i.firstSeenAt > since).map((i) => i.sourceId));
+  if (fresh.size) await db.goals.filter((g) => g.enabled && g.when === 'new' && g.scope === 'some' && g.sourceIds.some((id) => fresh.has(id))).modify({ nextSlotAt: 0 });
   return scored;
 }
 
@@ -105,8 +119,9 @@ const hostOf = (u: string) => new URL(u).hostname;
 /** A short wait before the next address: longer when it is the same site. */
 export const politeWait = (a: Source, b?: Source) => (b ? sleep(between(hostOf(a.url) === hostOf(b.url) ? [2500, 6000] : [500, 1500])) : Promise.resolve());
 
-async function done(s: Source, r: { added: number; found: number } | Error) {
+async function done(source: Source, r: { added: number; found: number } | Error) {
   const now = Date.now();
+  const [s] = paced([source], await db.goals.toArray());
   const every = Math.max(KINDS[s.kind].fastest, s.everyMin || KINDS[s.kind].everyMin) * MIN;
   if (r instanceof Error && /error 429/.test(r.message)) {
     // The site asks to slow down: rest every source on it. This is not a fault of the source.
@@ -159,14 +174,15 @@ export async function readFeeds(): Promise<boolean> {
 /* ---------- Facebook: one by one ---------- */
 
 /** The source whose turn it is: own timing first, then the one that waited longest, a little shuffled. */
-export function turn(list: Source[], hot: Set<string>, now: number, random = Math.random): Source | null {
+export function turn(list: Paced[], hot: Set<string>, now: number, random = Math.random): Source | null {
   const open = list.filter((s) => s.enabled && s.kind === 'facebook' && s.nextAt <= now);
-  const own = open.filter((s) => s.everyMin).sort((a, b) => a.nextAt - b.nextAt)[0];
+  const early = (s: Paced) => !!s.everyMin || (!!s.within && now - s.lastReadAt >= s.within * MIN);
+  const own = open.filter(early).sort((a, b) => a.nextAt - b.nextAt)[0];
   // Turns alternate, so a source with a short time of its own never keeps the others waiting for ever.
-  const latest = list.reduce<Source | null>((a, s) => (s.kind === 'facebook' && s.lastReadAt > (a?.lastReadAt ?? 0) ? s : a), null);
-  if (own && !(latest?.everyMin && open.some((s) => !s.everyMin))) return own;
+  const latest = list.reduce<Paced | null>((a, s) => (s.kind === 'facebook' && s.lastReadAt > (a?.lastReadAt ?? 0) ? s : a), null);
+  if (own && !((latest?.everyMin || latest?.within) && open.some((s) => !early(s)))) return own;
   const wait = (s: Source) => (s.lastReadAt ? now - s.lastReadAt : 1e12) * (s.important ? 1.8 : 1) * (hot.has(s.id) ? 2 : 1) * (0.9 + random() * 0.2);
-  return open.filter((s) => !own || !s.everyMin).map((s) => ({ s, w: wait(s) })).sort((a, b) => b.w - a.w)[0]?.s ?? null;
+  return open.filter((s) => !own || !early(s)).map((s) => ({ s, w: wait(s) })).sort((a, b) => b.w - a.w)[0]?.s ?? null;
 }
 
 /** Why Facebook is not being read right now, or '' when a visit may start. */
@@ -196,7 +212,7 @@ export async function readFacebookTurn(): Promise<boolean> {
   const { reading, paused } = await getSettings();
   const now = Date.now();
   if (paused || !(await facebookOpen(now)) || readingRest(await getState(), reading, now)) return false;
-  const list = await db.sources.where('kind').equals('facebook').toArray();
+  const list = paced(await db.sources.where('kind').equals('facebook').toArray(), await db.goals.toArray());
   const breaking = await db.topics.where('score').aboveOrEqual(85).toArray();
   const hot = new Set(breaking.length ? list.filter((s) => s.use === 'facts' && s.normalSamples > 5).map((s) => s.id) : []);
   const s = turn(list, hot, now);

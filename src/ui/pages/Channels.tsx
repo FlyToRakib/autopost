@@ -6,10 +6,11 @@ import { db, deleteChannel } from '@/lib/db';
 import { averageGap, targetToday } from '@/lib/pace';
 import { getSettings, type Settings } from '@/lib/settings';
 import { facebookTarget, permissionFor } from '@/lib/sources';
-import type { Channel, ChannelType } from '@/lib/types';
+import type { Channel, ChannelType, Goal } from '@/lib/types';
 import { ask, changeChannel, span, TYPE, useLive } from '../data';
 import { Badge, Box, Button, Card, Confirm, Effect, Empty, Field, Loading, Modal, More, Page, Problem, Radios, SwitchRow, toast, Toggle, useJob } from '../kit';
 import { StyleForm } from '../StyleForm';
+import type { Go } from '../App';
 import { DayPicker } from './Sources';
 
 export function AddChannel({ onDone }: { onDone: (c: Channel) => void }) {
@@ -115,10 +116,25 @@ function OwnStyle({ c }: { c: Channel }) {
   );
 }
 
-export function Channels({ s }: { s: Settings }) {
+/** Goals that post here, and whether the normal posts go on beside them. */
+function Together({ c, goals, go }: { c: Channel; goals: Goal[]; go: Go }) {
+  if (!goals.length && !c.normalOff) return null;
+  const on = goals.filter((g) => g.enabled);
+  return (
+    <div className="mb-4 grid gap-2 rounded-lg border border-line px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3"><p>{goals.length ? <>Goals posting here: <strong>{goals.map((g) => `${g.name}${g.enabled ? '' : ' (off)'}`).join(', ')}</strong></> : 'No goal posts here.'}</p><Button onClick={() => go('goals')}>See goals</Button></div>
+      <SwitchRow title="Normal trending posts" help="Off: this channel gets only posts from goals." on={!c.normalOff} onChange={(v) => void changeChannel(c, { normalOff: !v })} />
+      {c.normalOff && !on.length && <Problem>Nothing is posted here now: normal posts are off and no goal is on.</Problem>}
+      <Field label="Most posts a day from everything together" help="0 means no shared limit."><Box type="number" min={0} max={500} value={c.maxPerDay ?? 0} onSave={(v) => void changeChannel(c, { maxPerDay: Number(v) })} className="input-s w-24" /></Field>
+    </div>
+  );
+}
+
+export function Channels({ s, go: open }: { s: Settings; go: Go }) {
   const [add, setAdd] = useState(false);
   const [del, setDel] = useState<Channel | null>(null);
   const list = useLive(() => db.channels.toArray());
+  const goals = useLive(() => db.goals.toArray()) ?? [];
   const { busy, go } = useJob();
   if (!list) return <Loading rows={4} />;
   return (
@@ -134,11 +150,12 @@ export function Channels({ s }: { s: Settings }) {
             <Toggle on={c.enabled} label={`Post to ${c.name}`} onChange={(enabled) => void changeChannel(c, { enabled, ...(enabled && { health: 'new', failures: 0, message: '' }) })} />
           </div>
           {c.message && <div className="mb-4"><Problem>{c.message}{!c.enabled && ' Solve it, then turn the channel on.'}</Problem></div>}
-          <PostingForm c={c} />
+          <Together c={c} goals={goals.filter((g) => g.channelId === c.id)} go={open} />
+          {!c.normalOff && <PostingForm c={c} />}
         </section>
       ))}
       {add && <Modal title="Add channel" onClose={() => setAdd(false)}><AddChannel onDone={() => { setAdd(false); void call('tick'); }} /></Modal>}
-      {del && <Confirm title={`Delete “${del.name}”?`} text="Posts waiting for it are deleted. Posts already on Facebook stay there." action="Delete" onYes={() => void deleteChannel(del.id)} onClose={() => setDel(null)} />}
+      {del && <Confirm title={`Delete “${del.name}”?`} text="Its goals and the posts waiting for it are deleted. Posts already on Facebook stay there." action="Delete" onYes={() => void deleteChannel(del.id)} onClose={() => setDel(null)} />}
     </Page>
   );
 }

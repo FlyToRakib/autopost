@@ -1,5 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
-import type { Activity, AiCall, Channel, Item, Learning, Post, Snapshot, Source, Topic } from './types';
+import type { Activity, AiCall, Channel, Goal, Item, Learning, Post, Snapshot, Source, Topic } from './types';
 
 export const db = new Dexie('autopost') as Dexie & {
   sources: EntityTable<Source, 'id'>;
@@ -7,6 +7,7 @@ export const db = new Dexie('autopost') as Dexie & {
   snapshots: EntityTable<Snapshot, 'id'>;
   topics: EntityTable<Topic, 'id'>;
   channels: EntityTable<Channel, 'id'>;
+  goals: EntityTable<Goal, 'id'>;
   posts: EntityTable<Post, 'id'>;
   learnings: EntityTable<Learning, 'key'>;
   aiCalls: EntityTable<AiCall, 'id'>;
@@ -24,6 +25,7 @@ db.version(1).stores({
   aiCalls: '++id, at',
   activity: '++id, at',
 });
+db.version(2).stores({ goals: 'id, channelId' });
 
 export const DAY = 86_400_000;
 export const HOUR = 3_600_000;
@@ -45,7 +47,9 @@ export async function cleanUp(keepDays: number, now = Date.now()) {
 }
 
 export async function deleteSource(id: string) {
-  await db.transaction('rw', db.sources, db.items, db.snapshots, async () => {
+  await db.transaction('rw', db.sources, db.items, db.snapshots, db.goals, async () => {
+    // A goal that chose only this source keeps its choice and says that nothing is left to read.
+    await db.goals.toCollection().modify((g) => { g.sourceIds = g.sourceIds.filter((x) => x !== id); });
     const ids = await db.items.where('sourceId').equals(id).primaryKeys();
     await db.snapshots.where('itemId').anyOf(ids).delete();
     await db.items.bulkDelete(ids);
@@ -55,9 +59,20 @@ export async function deleteSource(id: string) {
 
 /** Removes the channel and what was still waiting for it. Published posts stay as history. */
 export async function deleteChannel(id: string) {
-  await db.transaction('rw', db.channels, db.posts, db.learnings, async () => {
+  await db.transaction('rw', db.channels, db.posts, db.learnings, db.goals, async () => {
+    const goals = await db.goals.where('channelId').equals(id).primaryKeys();
+    await db.goals.bulkDelete(goals);
+    await db.learnings.where('channelId').anyOf(goals).delete();
     await db.channels.delete(id);
     await db.posts.where('channelId').equals(id).and((p) => ['scheduled', 'waiting_review'].includes(p.state)).delete();
+    await db.learnings.where('channelId').equals(id).delete();
+  });
+}
+/** Removes the goal and what was still waiting for it. Published posts stay as history. */
+export async function deleteGoal(id: string) {
+  await db.transaction('rw', db.goals, db.posts, db.learnings, async () => {
+    await db.goals.delete(id);
+    await db.posts.filter((p) => p.goalId === id && ['scheduled', 'waiting_review'].includes(p.state)).delete();
     await db.learnings.where('channelId').equals(id).delete();
   });
 }

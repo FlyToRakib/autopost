@@ -1,4 +1,4 @@
-import { BarChart3, Bot, Flame, House, Menu, Newspaper, Pause, Play, Rss, Send, Settings as Gear } from 'lucide-react';
+import { BarChart3, Bot, Flame, House, Menu, Newspaper, Pause, Play, Rss, Send, Settings as Gear, Target } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { call } from '@/lib/actions';
 import { saveSettings } from '@/lib/settings';
@@ -6,6 +6,7 @@ import { statusOf, useEngine, useSettings } from './data';
 import { Button, Toasts } from './kit';
 import { Ai } from './pages/Ai';
 import { Channels } from './pages/Channels';
+import { Goals } from './pages/Goals';
 import { Home } from './pages/Home';
 import { Posts } from './pages/Posts';
 import { Results } from './pages/Results';
@@ -14,11 +15,11 @@ import { Sources } from './pages/Sources';
 import { Trends } from './pages/Trends';
 import { Setup } from './Setup';
 
-const PAGES = { home: ['Home', House], trends: ['Trends', Flame], posts: ['Posts', Newspaper], results: ['Results', BarChart3], sources: ['Sources', Rss], channels: ['Channels', Send], style: ['AI & style', Bot], settings: ['Settings', Gear] } as const;
+const PAGES = { home: ['Home', House], trends: ['Trends', Flame], posts: ['Posts', Newspaper], results: ['Results', BarChart3], sources: ['Sources', Rss], channels: ['Channels', Send], goals: ['Goals', Target], style: ['AI & style', Bot], settings: ['Settings', Gear] } as const;
 export type PageId = keyof typeof PAGES;
 export type Go = (p: PageId) => void;
 const DAILY: PageId[] = ['home', 'trends', 'posts', 'results'];
-const SETUP: PageId[] = ['sources', 'channels', 'style', 'settings'];
+const SETUP: PageId[] = ['sources', 'channels', 'goals', 'style', 'settings'];
 const current = (): PageId => { const h = location.hash.slice(1); return h in PAGES ? (h as PageId) : 'home'; };
 const DOT = { good: 'bg-good', warn: 'bg-warn', bad: 'bg-bad', accent: 'bg-accent', mute: 'bg-mute' };
 
@@ -60,7 +61,8 @@ export function App() {
           {page === 'posts' && <Posts />}
           {page === 'results' && <Results />}
           {page === 'sources' && <Sources s={s} />}
-          {page === 'channels' && <Channels s={s} />}
+          {page === 'channels' && <Channels s={s} go={go} />}
+          {page === 'goals' && <Goals s={s} go={go} />}
           {page === 'style' && <Ai s={s} />}
           {page === 'settings' && <Settings s={s} />}
         </main>

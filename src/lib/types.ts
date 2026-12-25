@@ -38,6 +38,8 @@ export interface Source {
   normal: number;
   normalSamples: number;
   createdAt: number;
+  /** Read as usual, but only goals that chose it use it: its posts do not count as a trend. */
+  goalOnly?: boolean;
 }
 
 export interface Item extends Collected {
@@ -84,9 +86,13 @@ export interface Topic {
   sourceIds: string[];
   /** Independent reports: copied text counts once. */
   voices: number;
+  /** A short English name, asked for only when a goal looks for words. */
+  english?: string;
   tokens: Record<string, number>;
   firstSeen: number;
   lastSeen: number;
+  /** Known only from sources kept out of the main trends. */
+  hidden?: boolean;
   ignored: boolean;
 }
 
@@ -120,6 +126,43 @@ export interface Style {
   sensitive: Record<Sensitive, SensitiveRule>;
 }
 
+export const CATEGORIES = ['politics', 'economy', 'daily life', 'sport', 'entertainment', 'technology', 'education', 'health', 'crime', 'disaster', 'world', 'religion', 'achievement', 'weather', 'other'];
+export const POST_KINDS = ['normal', 'funny', 'prediction'] as const;
+export type PostKind = (typeof POST_KINDS)[number];
+/** One purpose: from these sources, this kind of post in this style, to this channel, at these times. */
+export interface Goal {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** The goal in the user's own words. */
+  idea: string;
+  kind: PostKind;
+  /** 'some': only stories that appear in `sourceIds`. */
+  scope: 'all' | 'some';
+  sourceIds: string[];
+  /** 'trending': the strongest topics. 'new': whatever these sources post, newest first. */
+  pick: 'trending' | 'new';
+  /** Empty = any. */
+  categories: string[];
+  style: Style;
+  channelId: string;
+  /** Always ask before posting, whatever the mode is. */
+  review: boolean;
+  /** Read the chosen sources at least this often. 0 = normal. */
+  everyMin: number;
+  postsPerDay: number;
+  when: Channel['when'];
+  times: string[];
+  from: string;
+  to: string;
+  days: number[];
+  gapMin: number;
+  gapMax: number;
+  minScore: number;
+  nextSlotAt: number;
+  createdAt: number;
+}
+
 export type ChannelType = 'page' | 'page_api' | 'group' | 'profile' | 'webhook';
 export interface Channel {
   id: string;
@@ -130,7 +173,8 @@ export interface Channel {
   targetId: string;
   enabled: boolean;
   postsPerDay: number;
-  when: 'ai' | 'even' | 'fixed' | 'random';
+  /** 'new': as soon as something new appears (goals only). */
+  when: 'ai' | 'even' | 'fixed' | 'random' | 'new';
   times: string[];
   from: string;
   to: string;
@@ -155,6 +199,10 @@ export interface Channel {
   health: 'new' | 'ok' | 'problem';
   message: string;
   failures: number;
+  /** Only goals post here, not the normal trending posts. */
+  normalOff?: boolean;
+  /** Most posts a day from everything together. 0 = no limit. */
+  maxPerDay?: number;
 }
 
 export type PostState =
@@ -165,6 +213,10 @@ export interface Check { name: string; ok: boolean; note: string }
 export interface Post {
   id: string;
   channelId: string;
+  /** The goal it was written for; empty for a normal post. */
+  goalId?: string;
+  goalName?: string;
+  kind?: PostKind;
   topicId: string;
   topicLabel: string;
   category: string;

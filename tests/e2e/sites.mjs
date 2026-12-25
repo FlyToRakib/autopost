@@ -5,7 +5,7 @@ import { createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import https from 'node:https';
 import { build } from 'vite';
-import { answer, STORIES } from './stories.mjs';
+import { answer, POLITICS, STORIES } from './stories.mjs';
 
 export const ME = '1000001';
 export const PAGE = { id: '555000111', name: 'My News Page', path: '/mynewspage' };
@@ -25,7 +25,8 @@ export async function startSites() {
   const state = {
     /** fb: normal | login | slow | check | noconfirm | hang | nobutton ; ai: normal | signedout | refuse | wait | lie | limit */
     fb: 'normal', ai: 'normal', suiteAsset: '', hook: 200, api: 200, approval: false, relay: true, growth: 0,
-    posts: [], pending: [], hooks: [], visits: [], prompts: [], clicks: 0,
+    /** How many stories the politics feed shows. */
+    politics: 1, posts: [], pending: [], hooks: [], visits: [], prompts: [], clicks: 0,
   };
   const now = () => Math.floor(Date.now() / 1000);
 
@@ -84,7 +85,7 @@ const b=document.createElement('section');b.dataset.turn='assistant';b.innerHTML
   };
   const news = (host, q) => {
     const google = host === 'news.google.com';
-    const items = STORIES.flatMap((s, i) => s.titles.map((t, n) => ({ t, n, i }))).filter((x) => google || x.n === (host.includes('two') ? 1 : 2));
+    const items = host.includes('politics') ? POLITICS.slice(0, state.politics).map((s, i) => ({ t: s.titles[0], n: 0, i: 20 + i })) : STORIES.flatMap((s, i) => s.titles.map((t, n) => ({ t, n, i }))).filter((x) => google || x.n === (host.includes('two') ? 1 : 2));
     return `<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>${items.map((x) => { const pub = ['Daily Star Line', 'City Times', 'Metro Post'][x.n]; return `<item><title>${esc(google ? `${x.t} - ${pub}` : x.t)}</title><link>https://${host}/${x.i}-${x.n}</link><guid>${q}${x.i}-${x.n}</guid><pubDate>${new Date(Date.now() - (x.i + 1) * 1800e3).toUTCString()}</pubDate><description>${esc(x.t)}</description>${google ? `<source url="https://x.example">${pub}</source>` : ''}</item>`; }).join('')}</channel></rss>`;
   };
 

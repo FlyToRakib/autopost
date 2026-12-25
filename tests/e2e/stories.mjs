@@ -13,14 +13,28 @@ export const STORIES = [
   { key: 'internet speed', cat: 'technology', titles: ['Internet speed in Bangladesh climbs ten places in world ranking', 'Bangladesh climbs ten places in internet speed ranking', 'World ranking: internet speed in Bangladesh up ten places'],
     post: 'On paper our internet has climbed ten places in the world ranking. In real life the test is simpler: does the video call with your brother abroad still freeze in the middle of a sentence? Rankings are nice, but the living room decides. What does your connection feel like now?' },
 ];
-export const storyOf = (text) => { const low = text.toLowerCase(); return STORIES.find((s) => low.includes(s.key) || s.key.split(' ').every((w) => low.includes(w))); };
+/** Stories only the politics feed has. The second one appears during the test. */
+export const POLITICS = [
+  { key: 'parliament microphones', cat: 'politics', flags: ['politics'], titles: ['Parliament session starts two hours late because microphones failed'],
+    funny: 'Parliament waited two hours because the microphones failed. For two whole hours nobody could interrupt anybody, and somehow the building was still standing. My family meeting needs the same technician every Friday. Who should we send the broken microphone to next?' },
+  { key: 'ministry officers', cat: 'politics', flags: ['politics'], titles: ['Ministry tells all officers to reach the office by 9 in the morning'],
+    funny: 'The ministry wants every officer at the desk by 9 in the morning. Somewhere an alarm clock just asked for a promotion and a day off. The tea stall outside is already planning a second branch. What time does your office really wake up?' },
+];
+const AGAIN = 'Two hours of silence, and the country did not notice until lunch. If quiet meetings save this much energy, my office volunteers to lose its microphones tomorrow morning. Even the tea stayed hot for once. Which meeting in your life deserves the same accident?';
+const FUNNY = 'This news made my wallet, my umbrella and my neighbour laugh at the same time, which has never happened before. If life was a drama serial, this would be the episode where the music gets louder. Who in your family would play the main role?';
+const GUESSES = [
+  'The news is out and everybody is talking about it. I think next week half of the street will claim they knew it all along, and maybe 3 of 4 uncles will explain it at the tea stall. That is only my guess. What do you predict will happen first?',
+  'Here comes a brave forecast from a person who cannot even predict lunch. Perhaps students will feel this change before their parents do, because they notice small things faster. It might be quiet for a month and then suddenly normal. How long would you give it?',
+  'My guess for the coming days is simple: phones will ring, cousins will send voice messages, and somebody will open a small business around this. It could be a very good one. Which clever idea would you start with if you had to choose tonight?',
+];
+export const storyOf = (text) => { const low = text.toLowerCase(); return [...STORIES, ...POLITICS].find((s) => low.includes(s.key) || s.key.split(' ').every((w) => low.includes(w))); };
 
 /** Answers like an AI would, from the words of the prompt. */
 export function answer(prompt, mode = '') {
   if (mode === 'refuse') return { error: 'content policy' };
   if (prompt.startsWith('This is a connection test')) return 'OK';
   const j = (o) => '```json\n' + JSON.stringify(o, null, 1) + '\n```';
-  if (prompt.startsWith('Name these')) return j({ topics: [...prompt.matchAll(/^(t_\w[\w-]*): (.+)$/gm)].map(([, id, t]) => ({ id, label: storyOf(t) ? `${storyOf(t).key[0].toUpperCase()}${storyOf(t).key.slice(1)} news` : t.slice(0, 40), category: storyOf(t)?.cat ?? 'other', flags: [], same_as: null })) });
+  if (prompt.startsWith('Name these')) return j({ topics: [...prompt.matchAll(/^(t_\w[\w-]*): (.+)$/gm)].map(([, id, t]) => ({ id, label: storyOf(t) ? `${storyOf(t).key[0].toUpperCase()}${storyOf(t).key.slice(1)} news` : t.slice(0, 40), category: storyOf(t)?.cat ?? 'other', flags: storyOf(t)?.flags ?? [], same_as: null })) });
   if (prompt.startsWith('You choose')) {
     const n = Number(prompt.match(/up to (\d+) different/)?.[1] ?? 1);
     const ids = [...prompt.matchAll(/^(t_[\w-]+) \| (.+)$/gm)].filter((m) => storyOf(m[2])).map((m) => m[1]);
@@ -29,6 +43,8 @@ export function answer(prompt, mode = '') {
   }
   if (prompt.startsWith('Write a Facebook post')) {
     const s = storyOf(prompt.match(/^Topic: (.+)$/m)?.[1] ?? '') ?? storyOf(prompt.slice(prompt.indexOf('<data>')));
+    if (prompt.includes('Kind: a funny')) return j({ versions: [{ text: !s.funny ? FUNNY : prompt.includes(s.funny.slice(0, 40)) ? AGAIN : s.funny, calc: [] }], best: 1 });
+    if (prompt.includes('Kind: a playful prediction')) return j({ versions: [{ text: GUESSES.find((g) => !prompt.includes(g.slice(0, 40))) ?? GUESSES[0], calc: [] }], best: 1 });
     if (mode === 'lie') return j({ versions: [{ text: `${s.post} It affects 987654 people.`, calc: [] }], best: 1 });
     return j({ versions: [{ text: s.post, calc: [] }, { text: `${s.post} Tell us.`, calc: [] }], best: 1 });
   }

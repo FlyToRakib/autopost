@@ -1,5 +1,5 @@
 import { languageOf, latinDigits, numbersIn, oneLine, similarity, tokensOf, wordCount } from './text';
-import type { Check, Emotion, Angle, Fact, Style } from './types';
+import type { Check, Emotion, Angle, Fact, PostKind, Style } from './types';
 
 /** Sensitive areas a text touches, found without AI. The AI adds what this misses. */
 const FLAGS: [string, RegExp][] = [
@@ -37,6 +37,14 @@ const PRIVATE = [/(?:\+?88)?01[3-9]\d{8}\b/, /\+\d{1,3}[ -]?\d{3,4}[ -]?\d{3,4}[
 /** Clear calls to violence. The AI is told not to write them; this is the last lock. */
 const VIOLENT = /\b(?:kill|hang|burn|lynch|exterminate) (?:them|all|these|those|the (?:muslims|hindus|christians|jews))\b|(?:ওদের|তাদের|সবাইকে) (?:মেরে ফেল|হত্যা কর|পুড়িয়ে|জবাই|ফাঁসি দাও)/i;
 
+/** Words that show a sentence is a guess. */
+const GUESS = /(?<!\b(?:in|since|until|last|next|this|by|of) )\bmay (?=[a-z])|\bprediction\s*:|\b(?:maybe|perhaps|might|could(?! not|n['’]t)|probably|likely|i(?:['’]d)? (?:think|guess|bet|predict|say|expect)|(?:i['’]?m|i am) (?:guessing|betting)|we (?:think|guess|bet|predict|expect)|(?:my|our) (?:wild |bold |safe |honest )?(?:guess|prediction|bet)|wouldn['’]t be surprised|would not be surprised|looks like)\b|হয়তো|হয়ত|সম্ভবত|মনে হ(?:য়|চ্ছে)|(?:আমার|আমাদের) (?:ধারণা|অনুমান|বাজি|ভবিষ্যদ্বাণী)|অনুমান করছি|বাজি ধরে|তে(?:ও)? পারে(?![\p{L}\p{M}])|ভবিষ্যদ্বাণী/iu;
+const CERTAIN = /100 ?% (?:sure|certain)|\b(?:guaranteed|definitely|for sure|without (?:a )?doubt|inside information)\b|(?:নিশ্চিত(?:ভাবে)?|অবশ্যই|শতভাগ)[^।.!?\n]{0,40}(?:হবে|জিতবে|হারবে|ঘটবে)/i;
+/** “Nobody knows for sure” and “নিশ্চিত নয়” say the opposite of certain. */
+const UNSURE = /\b(?:not|nobody|no one|never|nothing|cannot|\w+n['’]t)\b[^.!?]*\b(?:guaranteed|definitely|for sure|certain|sure)\b|নিশ্চিত(?:ভাবে)? (?:নয়|নই|না|নেই|করে বলা)/i;
+const certain = (s: string) => lines(s).some((l) => CERTAIN.test(l) && !UNSURE.test(l) && !/\?\s*$/.test(l));
+const lines = (s: string) => s.normalize('NFC').split(/(?<=[।.!?])\s+|\n+/).filter((x) => x.trim());
+
 /** Works out "(30-25)*2*26". No code is run from the answer. */
 export function evaluate(formula: string): number | null {
   const s = latinDigits(formula).replace(/,/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/[−–]/g, '-').replace(/\s+/g, '');
@@ -65,6 +73,7 @@ export interface GuardInput {
   angle: Angle;
   emotion: Emotion;
   style: Style;
+  kind?: PostKind;
   /** Our posts of the last 30 days. */
   earlier: string[];
   sourceTexts: string[];
@@ -92,7 +101,9 @@ export function guard(g: GuardInput): Check[] {
     if (v !== null && parts.some((p) => known.has(p)) && parts.every((p) => known.has(p) || EVERYDAY.has(p)) && numbersIn(c.value).some((n) => Math.abs(Number(n) - Math.abs(v)) < 0.51)) for (const n of numbersIn(c.value)) worked.add(n);
   }
   const year = String(new Date(g.now).getFullYear());
-  const wrong = [...new Set(numbersIn(g.text))].filter((n) => !known.has(n) && !worked.has(n) && n !== year);
+  // In a prediction a new number is fine inside a sentence that is clearly a guess.
+  const toCheck = g.kind === 'prediction' ? lines(g.text).filter((l) => !GUESS.test(l)).join('\n') : g.text;
+  const wrong = [...new Set(numbersIn(toCheck))].filter((n) => !known.has(n) && !worked.has(n) && n !== year);
   const quotes = [...g.text.matchAll(/["“”]([^"“”]{12,})["“”]/g)].map((m) => m[1]).filter((q) => wordCount(q) >= 3 && similarity(q, facts, true) < 0.8);
   const names = unknownNames(g.text, facts);
   add('Facts', [
@@ -100,6 +111,15 @@ export function guard(g: GuardInput): Check[] {
     ...(quotes.length ? [`This quote is not in the sources: “${quotes[0].slice(0, 60)}”.`] : []),
     ...(names.length ? [`These names are not in the sources: ${names.slice(0, 3).join(', ')}.`] : []),
   ], 'Every number, quote and name is in the sources.');
+
+  if (g.kind === 'prediction') {
+    // For other languages the separate AI check decides.
+    const known = ['bn', 'en'].includes(languageOf(g.text)) && /bangla|bengali|বাংলা|english/i.test(g.style.language);
+    add('Clear guess', [
+      ...(known && !GUESS.test(g.text.normalize('NFC')) ? ['It does not say that this is a guess. Use words such as “I think”, “maybe” or “my guess” (হয়তো, মনে হয়, আমার ধারণা).'] : []),
+      ...(certain(g.text) ? ['It sounds certain. A prediction must stay a guess.'] : []),
+    ], 'Readers can see that it is a guess.');
+  }
 
   const serious = g.flags.some((f) => SERIOUS.includes(f));
   const need = serious ? 2 : 1;
