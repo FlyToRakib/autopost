@@ -1,7 +1,7 @@
 import { db, log } from '@/lib/db';
 import { getSettings, getState, saveState, type AiSettings, type ProviderId, type WebProviderId } from '@/lib/settings';
 import { estimateTokens } from '@/lib/text';
-import { installHelpers, loadScript, openLane, run, tabUrl, withWindow } from '@/lib/window';
+import { inject, installHelpers, loadScript, openLane, run, tabUrl, withWindow } from '@/lib/window';
 import { notify } from '@/lib/notify';
 import type { z } from 'zod';
 import { API_DEFAULTS, isWeb, provider } from './catalog';
@@ -9,7 +9,7 @@ import { AiError } from './errors';
 import { parseJson } from './json';
 import { anthropicGenerate } from './providers/anthropic';
 import { geminiGenerate } from './providers/gemini-api';
-import { openAiCompatGenerate } from './providers/openai-compat';
+import { normalizeBaseUrl, openAiCompatGenerate } from './providers/openai-compat';
 import { jobResult, providerForModel, RevoyeClient, RevoyeError } from './providers/revoye';
 import type { DriverResult } from './web/web-run';
 
@@ -30,13 +30,12 @@ async function viaWeb(id: WebProviderId, prompt: string): Promise<string> {
     if (!(await tabUrl(tabId)).startsWith(`${origin}/`)) throw new AiError('NOT_LOGGED_IN', `Sign in to ${info.name} in this browser.`, false);
     await installHelpers(tabId, true);
     await loadScript(tabId, '/ai-driver.js', '__autopostAi');
-    const [res] = await chrome.scripting.executeScript({
+    const r = await inject<DriverResult>({
       target: { tabId },
       func: (p: string, text: string, ms: number) => (globalThis as any).__autopostAi.run(p, text, ms) as Promise<unknown>,
       args: [id, prompt, Math.max(WEB_MS - (Date.now() - started) - 5000, 15_000)],
-    });
+    }, WEB_MS + 30_000).catch((e: Error) => { if (/in time/.test(e.message)) throw new AiError('UNAVAILABLE', `${info.name} did not answer.`, true); throw e; });
     await chrome.alarms.create(`close:ai:${id}`, { delayInMinutes: 2 });
-    const r = res?.result as DriverResult | undefined;
     if (r?.ok && r.text) return r.text;
     let code = r?.code ?? 'UI_CHANGED';
     // No question box, but a way to sign in: the account is signed out.
@@ -76,7 +75,7 @@ export async function ask(id: ProviderId, ai: AiSettings, prompt: string): Promi
   if (id === 'anthropic') return { ...(await anthropicGenerate(cfg.key, cfg.model, prompt)), estimated: false };
   if (id === 'gemini_api') return guess(await geminiGenerate(cfg.key, cfg.model, prompt));
   if (id === 'revoye') return guess(await viaRevoye(cfg.key, cfg.model, prompt));
-  return guess(await openAiCompatGenerate({ apiKey: cfg.key, baseUrl: cfg.baseUrl, model: cfg.model }, prompt));
+  return guess(await openAiCompatGenerate({ apiKey: cfg.key, baseUrl: normalizeBaseUrl(cfg.baseUrl, !!cfg.key), model: cfg.model }, prompt));
 }
 
 export async function usedToday(now = Date.now()) {
@@ -123,6 +122,8 @@ export async function askJson<T>(task: string, prompt: string, schema: z.ZodType
         await note(r.tokens, r.estimated, data ? '' : 'The answer was not in the right form.');
         if (data) return { data, provider: name };
         last = `${name} gave an answer Autopost could not read.`;
+        // Twice unreadable: a rest, so the same question is not asked again and again.
+        if (attempt === 2) await saveState((s) => ({ aiRest: { ...s.aiRest, [id]: { until: Date.now() + 10 * 60_000, reason: last } } }));
         text = `${prompt}\n\nYour last answer was not valid JSON of the shape asked for. Return ONLY that JSON object.`;
       } catch (raw) {
         const e = raw instanceof AiError ? raw : new AiError('UNAVAILABLE', raw instanceof Error ? raw.message : String(raw), true);

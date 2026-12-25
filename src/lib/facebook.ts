@@ -4,7 +4,7 @@ import { notify } from './notify';
 import { getSettings, getState, saveState, type Reading } from './settings';
 import * as page from './sources/page';
 import { sleep } from './async';
-import { installHelpers, loadScript, openLane, run, showIfAway, withWindow } from './window';
+import { inject, installHelpers, loadScript, openLane, run, showIfAway, withWindow } from './window';
 import type { FillResult, SubmitCode } from '@/facebook/composer';
 import type { Channel, Collected } from './types';
 
@@ -32,9 +32,10 @@ export const resumeFacebook = () => saveState({ stopUntil: 0, stopReason: '' });
 
 const checkPause = async () => { if ((await getSettings()).paused) throw new Paused(); };
 
-async function open(url: string, settle: [number, number]): Promise<number> {
+async function open(url: string, settle: [number, number], again = false): Promise<number> {
   await checkPause();
-  if (!(await facebookOpen())) throw new Stopped((await getState()).stopReason);
+  // `again`: the user asks to look once more after signing in. A rest that Facebook asked for is still kept.
+  if (!(await facebookOpen()) && !(again && (await getState()).stopUntil === -1)) throw new Stopped((await getState()).stopReason);
   const tabId = await openLane('fb', url);
   await sleep(between(settle) * 1000);
   const wall = await run(tabId, page.readWall);
@@ -76,19 +77,19 @@ export function visit(url: string, r: Reading, known: (id: string) => boolean): 
     return { posts: [...all.values()], identity };
   });
 }
-export async function identify(url: string): Promise<ReturnType<typeof page.readIdentity>> {
+export async function identify(url: string, again = false): Promise<ReturnType<typeof page.readIdentity>> {
   const { reading } = await getSettings();
   return withWindow(async () => {
-    const tabId = await open(url, reading.settleSec);
+    const tabId = await open(url, reading.settleSec, again);
     const who = await run(tabId, page.readIdentity);
-    if (who.me) await saveState({ account: { id: who.me, name: who.meName } });
+    if (who.me) { await saveState({ account: { id: who.me, name: who.meName } }); if (again) await resumeFacebook(); }
     return who;
   });
 }
 
 export const composerUrl = (c: Channel) => (c.type === 'page' ? `https://business.facebook.com/latest/composer/?asset_id=${c.targetId}` : c.url);
 
-export type PublishOutcome = { state: 'sent' | 'pending' | 'unknown' } | { state: 'failed'; message: string; channel?: boolean };
+export type PublishOutcome = { state: 'sent' | 'pending' | 'unknown' } | { state: 'failed'; message: string; channel?: boolean; clicked?: boolean };
 const SAY: Record<Exclude<FillResult['code'], 'OK'>, string> = {
   NO_FORM: 'The post form was not found. You may not be allowed to post here, or Facebook changed its page.',
   DRAFT: 'There is already an unfinished post in the form, so Autopost left it alone.',
@@ -115,7 +116,7 @@ export function publish(c: Channel, text: string, beforeClick: () => Promise<boo
       if (c.type === 'profile' && who.me !== c.targetId) return { state: 'failed', message: 'Facebook is signed in to a different profile, so nothing was posted.', channel: true };
     }
     await loadScript(tabId, '/fb-post.js', '__autopostPost');
-    const call = async <T>(name: 'fill' | 'submit') => (await chrome.scripting.executeScript({ target: { tabId }, func: (n: string, t: string) => (globalThis as any).__autopostPost[n](t), args: [name, text] }))[0]?.result as T | undefined;
+    const call = <T>(name: 'fill' | 'submit') => inject<T>({ target: { tabId }, func: (n: string, t: string) => (globalThis as any).__autopostPost[n](t), args: [name, text] }, name === 'fill' ? 240_000 : 120_000);
     if (await run(tabId, page.isHidden)) await showIfAway(tabId);
     await installHelpers(tabId, false);
     const filled = await call<FillResult>('fill');
@@ -125,7 +126,7 @@ export function publish(c: Channel, text: string, beforeClick: () => Promise<boo
     const sent = await call<SubmitCode>('submit').catch(() => undefined);
     if (sent === 'SLOW' || sent === 'BLOCKED') { await stopFacebook(sent === 'SLOW' ? 'slow' : 'blocked').catch(() => undefined); return { state: 'unknown' }; }
     if (sent === 'NO_BUTTON') return { state: 'failed', message: SAY.NO_BUTTON };
-    if (sent === 'REMOVED') return { state: 'failed', message: 'Facebook removed the post because of its rules.', channel: true };
+    if (sent === 'REMOVED') return { state: 'failed', message: 'Facebook removed the post because of its rules.', channel: true, clicked: true };
     return { state: sent === 'SENT' ? 'sent' : sent === 'PENDING' ? 'pending' : 'unknown' };
   });
 }

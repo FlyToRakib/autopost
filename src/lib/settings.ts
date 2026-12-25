@@ -109,6 +109,8 @@ export const activeMode = (s: Pick<Settings, 'mode' | 'practiceUntil'>, now = Da
 
 /** Changing state of the engine. Kept apart from the settings, which belong to the user. */
 export interface State {
+  /** The last run was practice; when that ends, the next times are planned again. */
+  practising?: boolean;
   nextVisitAt: number;
   day: string;
   visitsToday: number;

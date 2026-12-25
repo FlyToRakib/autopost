@@ -5,15 +5,19 @@ import type { Check, Emotion, Angle, Fact, Style } from './types';
 const FLAGS: [string, RegExp][] = [
   ['suicide', /\bsuicid\w*|আত্মহত্যা|আত্মহনন/i],
   ['child', /child (?:rape|abuse|porn)|(?:rape|abuse) of (?:a )?(?:child|minor)|শিশু\s*(?:ধর্ষণ|নির্যাতন|নিপীড়ন)/i],
-  ['death', /\b(?:kill(?:ed|s|ing)?|dead|dies?|died|deaths?|murder\w*|bod(?:y|ies) recovered|injured|earthquake|crash(?:ed|es)?|drown\w*|blast|massacre)\b|নিহত|মৃত্যু|হত্যা|খুন|লাশ|আহত|দুর্ঘটনা|অগ্নিকাণ্ড|প্রাণহানি|ভূমিকম্প|বিস্ফোরণ|মারা গে/i],
+  ['death', /\b(?:kill(?:ed|s|ing)?|dead|dies?|died|deaths?|murder\w*|bod(?:y|ies) recovered|injured|earthquake|crash(?:ed|es)?|drown\w*|blast|massacre)\b|নিহত|মৃত্যু|হত্যা|খুন|আহত|দুর্ঘটনা|অগ্নিকাণ্ড|প্রাণহানি|ভূমিকম্প|বিস্ফোরণ|মারা গে/i],
   ['crime', /\b(?:rape\w*|murder\w*|robber\w*|arrest\w*|extortion|smuggl\w*|abduct\w*|kidnap\w*|stabb\w*|fraud)\b|ধর্ষণ|খুন|হত্যা|ডাকাতি|ছিনতাই|গ্রেপ্তার|গ্রেফতার|অপহরণ|চাঁদাবাজি|প্রতারণা|মাদক/i],
-  ['courts', /\b(?:court|verdict|trial|convict\w*|tribunal|sentenced|bail|lawsuit|high court|supreme court)\b|আদালত|হাইকোর্ট|রায়\b|মামলা|ট্রাইব্যুনাল|জামিন|রিমান্ড|আসামি/i],
+  ['courts', /\b(?:court|verdict|trial|convict\w*|tribunal|sentenced|bail|lawsuit|high court|supreme court)\b|আদালত|হাইকোর্ট|মামলা|ট্রাইব্যুনাল|জামিন|রিমান্ড|আসামি/i],
   ['politics', /\b(?:election\w*|minister|parliament|party leader|bnp|awami|jamaat|\bncp\b|president|government|politic\w*|vote[sr]?|cabinet|congress|senate)\b|নির্বাচন|মন্ত্রী|সংসদ|বিএনপি|আওয়ামী|জামায়াত|এনসিপি|রাজনীতি|রাজনৈতিক|রাষ্ট্রপতি|উপদেষ্টা|ভোটার|সরকার পতন/i],
-  ['religion', /\b(?:islam\w*|muslim\w*|hindu\w*|christian\w*|buddhis\w*|quran|mosque|temple|church|blasphem\w*|religio\w*|prophet)\b|ইসলাম|মুসলিম|মুসলমান|হিন্দু|খ্রিস্টান|বৌদ্ধ|কোরআন|কুরআন|মসজিদ|মন্দির|গির্জা|ধর্মীয়|ধর্ম অবমাননা|নবী/i],
+  ['religion', /\b(?:islamic(?! bank)|islamis[tm]\w*|islamophob\w*|muslim\w*|hindu(?:s|ism|tva)?|christian\w*|buddhis\w*|quran|mosque|temple|church|blasphem\w*|religio\w*|prophet)\b|ইসলাম(?:িক|ী|ি)? ?(?:ধর্ম|শরিয়|শরীয়|অবমাননা|বিরোধী|প্রচার)|মুসলিম|মুসলমান|হিন্দু(?!স্তান|স্থান)|খ্রিস্টান|বৌদ্ধ|কোরআন|কুরআন|মসজিদ|মন্দির|গির্জা|ধর্মীয়|ধর্ম অবমাননা/i],
   ['ethnic', /\b(?:ethnic\w*|racis\w*|rohingya\w*|indigenous|communal violence)\b|রোহিঙ্গা|আদিবাসী|পাহাড়ি|সাম্প্রদায়িক|জাতিগত/i],
   ['health', /\b(?:dengue|covid\w*|vaccin\w*|outbreak|epidemic|cancer cure|disease)\b|ডেঙ্গু|করোনা|টিকা|মহামারি|ক্যান্সার/i],
 ];
-export const flagsOf = (text: string) => FLAGS.filter(([, re]) => re.test(text)).map(([f]) => f);
+/** Short Bangla words that also occur inside other words. \b knows only Latin letters. */
+const word = (s: string) => new RegExp(`(?<![\\p{L}\\p{M}])(?:${s})(?![\\p{L}\\p{M}])`, 'u');
+// “Islam” is also a common family name: “Rafiqul Islam” says nothing about religion.
+FLAGS.push(['religion', /(?<!\b[A-Z][\w.]* )\bIslam\b(?! [A-Z])/], ['courts', word('রায়(?:ের|ে|টি|কে)?')], ['religion', word('(?:মহা)?নবী(?:র|জি|জির|কে)?')], ['death', word('লাশ(?:ের|টি|গুলো|সহ)?')]);
+export const flagsOf = (raw: string) => { const text = raw.normalize('NFC'); return [...new Set(FLAGS.filter(([, re]) => re.test(text)).map(([f]) => f))]; };
 export const SERIOUS = ['death', 'crime', 'courts', 'health', 'child', 'suicide'];
 export const TRAGIC = ['death', 'suicide', 'child'];
 export const CALM: Emotion[] = ['sadness', 'empathy', 'concern'];

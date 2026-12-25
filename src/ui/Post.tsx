@@ -1,5 +1,5 @@
 import { Check as Tick, ExternalLink, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { db } from '@/lib/db';
 import type { Post } from '@/lib/types';
 import { call } from '@/lib/actions';
@@ -10,13 +10,15 @@ export const PostBadge = ({ p }: { p: Post }) => <Badge tone={STATE[p.state][0]}
 const editable = (p: Post) => p.state === 'waiting_review' || p.state === 'scheduled';
 
 export async function approve(p: Post) {
-  await db.posts.update(p.id, { state: 'scheduled', dueAt: Math.max(p.dueAt, Date.now()), manual: true });
-  toast('Approved', () => void db.posts.where('id').equals(p.id).and((x) => x.state === 'scheduled').modify({ state: 'waiting_review', manual: p.manual }));
+  const n = await db.posts.where('id').equals(p.id).and((x) => x.state === 'waiting_review').modify({ state: 'scheduled', dueAt: Math.max(p.dueAt, Date.now()), manual: true, approved: true });
+  if (!n) return toast('This post is no longer waiting.');
+  toast('Approved', () => void db.posts.where('id').equals(p.id).and((x) => x.state === 'scheduled').modify({ state: 'waiting_review', manual: p.manual, approved: false }));
   await call('tick');
 }
 export async function skip(p: Post) {
-  await db.posts.update(p.id, { state: 'expired', message: 'You skipped it.' });
-  toast('Skipped', () => void db.posts.update(p.id, { state: p.state, message: p.message }));
+  const n = await db.posts.where('id').equals(p.id).and((x) => editable(x) || x.state === 'needs_attention').modify({ state: 'expired', message: 'You skipped it.', skipped: true });
+  if (!n) return toast('Too late: this post is already being sent.');
+  toast('Skipped', () => void db.posts.update(p.id, { state: p.state, message: p.message, skipped: false }));
 }
 
 export function PostRow({ p, channel, onOpen }: { p: Post; channel: string; onOpen: () => void }) {
@@ -73,10 +75,20 @@ export function PostBody({ p, brief }: { p: Post; brief?: boolean }) {
 export function PostModal({ id, onClose }: { id: string; onClose: () => void }) {
   const p = useLive(() => db.posts.get(id), [id]);
   const [text, setText] = useState<string | null>(null);
+  // While the text is open here, the post does not go out.
+  const editing = text !== null;
+  useEffect(() => {
+    if (!editing) return;
+    const hold = (until: number) => void db.posts.where('id').equals(id).and(editable).modify({ holdUntil: until });
+    hold(Date.now() + 3 * 60_000);
+    const t = setInterval(() => hold(Date.now() + 3 * 60_000), 60_000);
+    return () => { clearInterval(t); hold(0); };
+  }, [editing, id]);
   if (!p) return null;
   const save = async () => {
     // The user's own words are theirs: they are sent as written.
-    await db.posts.where('id').equals(p.id).and(editable).modify({ text: text!.trim(), manual: true, message: 'Edited by you.' });
+    const n = await db.posts.where('id').equals(p.id).and(editable).modify({ text: text!.trim(), manual: true, message: 'Edited by you.' });
+    if (!n) return toast('Not saved: this post was already sent or removed.');
     setText(null);
     toast('Saved');
   };
@@ -95,7 +107,7 @@ export function PostModal({ id, onClose }: { id: string; onClose: () => void }) 
         {text === null && editable(p) && <><Button onClick={() => setText(p.text)}>Edit</Button><Button onClick={() => void skip(p)}>Skip</Button></>}
         {text === null && p.state === 'waiting_review' && <Button kind="main" onClick={() => void approve(p)}>Approve</Button>}
         {p.state === 'needs_attention' && p.submittedAt > 0 && <><Button onClick={() => void sure(false)}>It was not posted</Button><Button kind="main" onClick={() => void sure(true)}>It was posted</Button></>}
-        {p.state === 'needs_attention' && !p.submittedAt && <><Button onClick={() => void skip(p)}>Skip</Button><Button kind="main" onClick={() => void db.posts.update(p.id, { state: 'scheduled', dueAt: Date.now(), manual: true, message: '' }).then(() => call('tick'))}>Try again</Button></>}
+        {p.state === 'needs_attention' && !p.submittedAt && <><Button onClick={() => void skip(p)}>Skip</Button><Button kind="main" onClick={() => void db.posts.update(p.id, { state: 'scheduled', dueAt: Date.now(), manual: true, approved: true, verifyCount: 0, message: '' }).then(() => call('tick'))}>Try again</Button></>}
       </div>
     </Modal>
   );

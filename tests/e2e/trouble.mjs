@@ -8,7 +8,7 @@ const sites = await startSites();
 const { state } = sites;
 let b = await launch(sites.port);
 step.page = b;
-limit(170, () => b.close());
+limit(part === 'c' ? 240 : 170, () => b.close());
 let u = user(b);
 await seed(b, { sources: 2 });
 await b.call('gather');
@@ -72,6 +72,69 @@ if (part === 'a') {
     const p = await b.call('postNow', { channelId: 'c_page' });
     check(/button/.test((await reach(b, p.id, 'needs_attention', 60_000)).message), 'unclear message');
     check(state.clicks === n, 'clicked');
+  });
+} else if (part === 'c') {
+  /** A post that waits in the queue, changed as the test needs. */
+  const queued = async (change) => {
+    await b.setStore('settings', { paused: true });
+    const p = await b.call('postNow', { channelId: 'c_profile' });
+    const q = { ...(await post(p.id)), ...change };
+    await b.put('posts', [q]);
+    return q;
+  };
+  await step('words like “temporarily blocked” in a post are not read as a warning', async () => {
+    const n = state.clicks;
+    const p = await queued({ text: 'The main road is temporarily blocked. The bridge plan is pending review.\n\nPeople ask for new community standards on safety. How do you get home today?' });
+    await b.setStore('settings', { paused: false });
+    await reach(b, p.id, 'published');
+    check(state.clicks === n + 1 && !(await b.store('state')).stopUntil, 'Facebook work was stopped');
+  });
+  await step('switching to Review holds posts that are already queued', async () => {
+    const n = state.clicks;
+    const p = await queued({ manual: false });
+    await b.setStore('settings', { paused: false, mode: 'review' });
+    await reach(b, p.id, 'waiting_review');
+    await b.call('tick'); await sleep(1500);
+    check(state.clicks === n, 'posted without approval');
+    await b.js('location.reload()'); await sleep(900); await u.go('posts'); await u.click('Approve');
+    await reach(b, p.id, 'published');
+    check(state.clicks === n + 1, 'not posted after approval');
+    await b.setStore('settings', { mode: 'autopilot' });
+  });
+  await step('a channel turned off while the text is being typed does not post', async () => {
+    const n = state.clicks;
+    const p = await queued({ manual: false });
+    const seen = state.visits.length;
+    await b.setStore('settings', { paused: false });
+    await b.call('tick');
+    for (let i = 0; i < 60 && state.visits.length === seen; i++) await sleep(100);
+    const c = (await b.all('channels')).find((x) => x.id === 'c_profile');
+    await b.put('channels', [{ ...c, enabled: false }]);
+    await reach(b, p.id, 'expired');
+    check(state.clicks === n, 'posted to a channel that is off');
+    await on('c_profile');
+  });
+  await step('a post does not go out while its text is being edited', async () => {
+    const n = state.clicks;
+    const p = await queued({});
+    await b.js('location.reload()'); await sleep(900); await u.go('posts');
+    await u.click(p.topicLabel).catch(async () => b.js(`document.querySelector('.card button').click()`));
+    await u.click('Edit'); await sleep(400);
+    await b.setStore('settings', { paused: false });
+    for (let i = 0; i < 4; i++) { await b.call('tick'); await sleep(600); }
+    check(state.clicks === n && (await post(p.id)).state === 'scheduled', 'sent during the edit');
+    await u.fill('Post text', `${p.text} Tell us.`); await u.click('Save text'); await u.sees('Edited by you');
+    await reach(b, p.id, 'published');
+    check(/Tell us\.$/.test(state.posts.at(-1).text), 'old text was posted');
+  });
+  await step('a page that never loads does not block the rest', async () => {
+    const read = (url) => b.call('previewSource', { source: { kind: 'facebook', place: 'page', url, name: 'x' } });
+    // Longer than one test command may take, so the answer is picked up later.
+    await b.js(`window.__stuck = ''; chrome.runtime.sendMessage({ action: 'previewSource', input: { source: { kind: 'facebook', place: 'page', url: 'https://www.facebook.com/stuck', name: 'x' } } }).then((r) => { window.__stuck = r.ok ? 'no error' : r.error; }); 1`);
+    let said = '';
+    for (let i = 0; i < 110 && !said; i++) { await sleep(1000); said = await b.js('window.__stuck'); }
+    check(/in time/i.test(said), said || 'still waiting');
+    check((await read('https://www.facebook.com/source1')).items.length > 0, 'reading is still blocked');
   });
 } else {
   await step('reading works when Facebook hides its own data', async () => {

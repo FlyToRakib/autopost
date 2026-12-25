@@ -189,6 +189,12 @@ export interface Post {
   verifyCount: number;
   verifyAt: number;
   manual: boolean;
+  /** The user said yes to this post. */
+  approved?: boolean;
+  /** The user did not want it: its story is not used again. */
+  skipped?: boolean;
+  /** The user is editing it; it does not go out before this time. */
+  holdUntil?: number;
   breaking: boolean;
   resultStep: number;
   resultAt: number;

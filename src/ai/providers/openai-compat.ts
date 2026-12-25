@@ -14,10 +14,10 @@ export interface OpenAiCompatConfig {
 
 const TIMEOUT_MS = 120_000;
 
-export function normalizeBaseUrl(raw: string): string {
+export function normalizeBaseUrl(raw: string, hasKey = true): string {
   const u = new URL(raw.trim());
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname))) {
-    throw new AiError('BAD_REQUEST', 'Use an https:// base URL (http:// only for localhost)', false);
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (!hasKey || ['localhost', '127.0.0.1'].includes(u.hostname)))) {
+    throw new AiError('BAD_REQUEST', 'Use an address that starts with https://. An http:// address is only allowed on this computer, or without a key.', false);
   }
   return u.toString().replace(/\/+$/, '');
 }

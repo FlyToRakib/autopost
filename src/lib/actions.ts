@@ -43,7 +43,7 @@ export const handlers: Handlers = {
     }
   },
   async checkFacebook() {
-    const who = await identify('https://www.facebook.com/');
+    const who = await identify('https://www.facebook.com/', true);
     if (!who.me) throw new Error('Facebook is not signed in. Sign in on facebook.com in this browser, then check again.');
     return { id: who.me, name: who.meName };
   },
@@ -95,8 +95,10 @@ export const handlers: Handlers = {
     const out: Post[] = [];
     for (const p of picks) {
       const k = list.find((x) => x.topic.id === p.topicId)!;
-      out.push(newPost(lenient, k, p, await write(lenient, style, k, p), Date.now()));
+      const d = await write(lenient, style, k, p);
+      if (d.text) out.push(newPost(lenient, k, d, Date.now()));
     }
+    if (!out.length) throw new Error('Today’s topics are all in areas you chose never to post about. Try again later.');
     return out;
   },
   async postNow({ channelId, topicId }) {

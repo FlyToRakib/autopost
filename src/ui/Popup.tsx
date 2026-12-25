@@ -4,6 +4,7 @@ import { db, DAY } from '@/lib/db';
 import { targetToday } from '@/lib/pace';
 import { setPaused } from './App';
 import { statusOf, useEngine, useLive, useSettings, within } from './data';
+import { activeMode } from '@/lib/settings';
 import { Badge, Button, useNow } from './kit';
 
 export function Popup() {
@@ -16,7 +17,7 @@ export function Popup() {
   const status = statusOf(s, st);
   const start = new Date(now).setHours(0, 0, 0, 0);
   const on = d.channels.filter((c) => c.enabled);
-  const today = d.posts.filter((p) => p.dueAt >= start && ['published', 'practice', 'uncertain', 'submitting', 'pending_approval'].includes(p.state)).length;
+  const today = d.posts.filter((p) => p.dueAt >= start && ['published', activeMode(s) === 'practice' ? 'practice' : '', 'uncertain', 'submitting', 'pending_approval'].includes(p.state)).length;
   const next = d.posts.filter((p) => p.state === 'scheduled').sort((a, b) => a.dueAt - b.dueAt)[0];
   const slot = Math.min(...on.map((c) => c.nextSlotAt).filter((t) => t > now));
   const review = d.posts.filter((p) => p.state === 'waiting_review').length;

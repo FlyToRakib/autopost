@@ -126,8 +126,13 @@ export async function submit(text: string): Promise<SubmitCode> {
     b = (await until(() => { for (const d of [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].reverse()) { const x = button(d, POST); if (x && enabled(x)) return x; } return null; }, 10_000)) ?? undefined;
   }
   if (!b || !enabled(b)) return 'NO_BUTTON';
+  // Only what Facebook says after the click counts: not the words of the post, nor what was there before.
+  const flat = (s: string) => s.normalize('NFC').replace(/[\u200b\ufeff]/g, '').replace(/\s+/g, ' ').trim();
+  const own = flat(text);
+  const lines = () => [...document.querySelectorAll<HTMLElement>('[role="alert"], [role="status"], [role="dialog"], [role="alertdialog"], [aria-live]')].flatMap((e) => e.innerText.split('\n').map(flat)).filter((l) => l && !own.includes(l));
+  const before = new Set(lines());
+  const says = () => lines().filter((l) => !before.has(l)).map((l) => l.split(own).join(' ')).join('\n');
   click(b);
-  const says = () => [...document.querySelectorAll<HTMLElement>('[role="alert"], [role="status"], [role="dialog"], [role="alertdialog"], [aria-live]')].map((e) => e.innerText).join('\n');
   const done = await until<SubmitCode>(() => {
     const t = says();
     if (/temporarily blocked|can.{0,6}t use this feature|going too fast/i.test(t)) return 'SLOW';

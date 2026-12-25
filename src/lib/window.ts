@@ -66,17 +66,27 @@ export async function closeWork() {
   if (windowId !== null) await chrome.windows.remove(windowId).catch(() => undefined);
 }
 
+/** Runs a script with a time limit. A page that hangs is closed, so it can never block the other work. */
+export async function inject<R>(what: unknown, ms = 30_000): Promise<R | undefined> {
+  const s = what as chrome.scripting.ScriptInjection<unknown[], unknown>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => {
+    timer = setTimeout(() => {
+      void chrome.tabs.remove(s.target.tabId!).catch(() => undefined);
+      no(new Error('The page did not answer in time.'));
+    }, ms);
+  });
+  try { return (await Promise.race([chrome.scripting.executeScript(s), late]))[0]?.result as R | undefined; } finally { clearTimeout(timer); }
+}
 export async function run<A extends unknown[], R>(tabId: number, func: (...a: A) => R, ...args: A): Promise<Awaited<R>> {
-  const [res] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args } as chrome.scripting.ScriptInjection<A, R>).catch((e: Error) => {
+  return (await inject<Awaited<R>>({ target: { tabId }, world: 'MAIN', func, args }).catch((e: Error) => {
     if (/cannot access|error page|must request permission/i.test(e.message)) throw new Error('The page did not load, or it moved to an address Autopost may not open.');
     if (/no tab|frame .* removed/i.test(e.message)) throw new Error('The work window was closed or the page changed.');
     throw e;
-  });
-  return res?.result as Awaited<R>;
+  })) as Awaited<R>;
 }
 export async function loadScript(tabId: number, file: string, globalName: string) {
-  const [probe] = await chrome.scripting.executeScript({ target: { tabId }, func: (n: string) => n in globalThis, args: [globalName] });
-  if (!probe?.result) await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
+  if (!(await inject<boolean>({ target: { tabId }, func: (n: string) => n in globalThis, args: [globalName] }))) await inject({ target: { tabId }, files: [file] });
 }
 /** When the page is covered and the user is away, bring the work window to the front so it can load. */
 export async function showIfAway(tabId: number) {

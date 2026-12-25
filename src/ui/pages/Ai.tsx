@@ -9,6 +9,7 @@ import { getSettings, saveSettings, saveState, type AiSettings, type ApiProvider
 import type { Post } from '@/lib/types';
 import { ask, change, number, useLive } from '../data';
 import { Badge, Box, Button, Card, Effect, Field, More, Page, Problem, toast, useJob } from '../kit';
+import { normalizeBaseUrl } from '@/ai/providers/openai-compat';
 import { PostBody } from '../Post';
 import { StyleForm } from '../StyleForm';
 
@@ -21,8 +22,9 @@ function Connect({ p, s, onDone }: { p: ProviderInfo; s: Settings; onDone: () =>
   const connect = () => go('test', async () => {
     const custom = p.id === 'openai_compat' ? permissionFor(f.baseUrl) : null;
     if (p.id === 'openai_compat' && !custom) throw new Error('Enter the full address, for example https://api.openai.com/v1');
+    const baseUrl = custom ? normalizeBaseUrl(f.baseUrl, !!f.key.trim()) : f.baseUrl.trim();
     if (!(await ask(custom ? [custom] : p.origins))) throw new Error(`Autopost needs permission to use ${p.name}.`);
-    if (p.kind === 'api') await saveSettings((x) => ({ ai: { ...x.ai, api: { ...x.ai.api, [api]: { key: f.key.trim(), model: f.model.trim(), baseUrl: f.baseUrl.trim() } } } }));
+    if (p.kind === 'api') await saveSettings((x) => ({ ai: { ...x.ai, api: { ...x.ai.api, [api]: { key: f.key.trim(), model: f.model.trim(), baseUrl } } } }));
     const text = await call('testAi', { id: p.id });
     await saveSettings((x) => ({ ai: { ...x.ai, order: x.ai.order.includes(p.id) ? x.ai.order : [...x.ai.order, p.id] } }));
     toast(text);

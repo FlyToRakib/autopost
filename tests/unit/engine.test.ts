@@ -10,15 +10,15 @@ vi.stubGlobal('chrome', {
   windows: { get: async () => { throw 0; }, remove: async () => undefined }, permissions: { contains: async () => true }, alarms: { create: async () => undefined }, idle: { queryState: async () => 'active' }, tabs: {},
 });
 const answers: string[] = [];
-vi.mock('@/ai/providers/openai-compat', () => ({ openAiCompatGenerate: vi.fn(async () => { const a = answers.shift(); if (!a) throw new Error('no answer'); return a; }) }));
+vi.mock('@/ai/providers/openai-compat', async (real) => ({ ...(await real<object>()), openAiCompatGenerate: vi.fn(async () => { const a = answers.shift(); if (!a) throw new Error('no answer'); return a; }) }));
 
 const { db } = await import('@/lib/db');
 const { saveSettings, saveState, getState, DEFAULT_STYLE } = await import('@/lib/settings');
 const { newChannel, findPost, sign } = await import('@/lib/channels');
 const { newSource } = await import('@/lib/sources');
 const { store, rescore, turn, readingRest, readSource } = await import('@/lib/reader');
-const { candidates, settle, writePrompt } = await import('@/lib/brain');
-const { prepare } = await import('@/lib/engine');
+const { candidates, labelTopics, settle, write, writePrompt } = await import('@/lib/brain');
+const { prepare, tick } = await import('@/lib/engine');
 const { askJson, NoAi } = await import('@/ai/router');
 const { saveResult, learnt } = await import('@/lib/learn');
 const { exportAll, importAll } = await import('@/lib/backup');
@@ -70,6 +70,9 @@ describe('reader', () => {
     const l = [1, 2, 3].map((n) => ({ ...src(`s${n}`, 'facebook'), nextAt: 0, lastReadAt: now - n * H }));
     expect(turn(l, new Set(), now, () => 0.5)!.id).toBe('s3');
     expect(turn([...l, { ...l[0], id: 'own', everyMin: 5 }], new Set(), now)!.id).toBe('own');
+    // A source with its own short time takes turns with the others.
+    const own = { ...l[0], id: 'own', everyMin: 5, lastReadAt: now - 1 };
+    expect(turn([...l, own], new Set(), now, () => 0.5)!.id).toBe('s3');
     const seen = new Set<string>();
     for (let i = 0; i < 3; i++) { const s = turn(l, new Set(), now + i * 60_000)!; s.lastReadAt = now + i * 60_000; seen.add(s.id); }
     expect(seen.size).toBe(3);
@@ -137,7 +140,115 @@ describe('brain', () => {
   });
 });
 
+describe('what the user decided', () => {
+  const day = { from: '00:00', to: '00:00', breaking: false, nextSlotAt: Date.now() + 5 * H };
+  const pick = (id: string) => J({ picks: [{ topic_id: id, angle: 'question', emotion: 'concern', reason: '' }] });
+  const good = J({ versions: [{ text: POST, calc: [] }], best: 1 });
+  async function queued() {
+    const t = await story();
+    await db.topics.update(t.id, { labelled: true });
+    const c = { ...page(), ...day };
+    await db.channels.put(c);
+    answers.push(pick(t.id), good);
+    return { t, c, p: (await prepare(c, Date.now()))! };
+  }
+  const sentBy = async () => { const f = vi.fn(async () => new Response('{}')); vi.stubGlobal('fetch', f); await tick(); return f.mock.calls.filter((x) => String((x as unknown[])[0]).includes('hook.example')).length; };
+  it('Review mode holds a post written before it was chosen, until it is approved', async () => {
+    const { p } = await queued();
+    await saveSettings({ mode: 'review' });
+    await db.sources.clear();
+    expect(await sentBy()).toBe(0);
+    expect((await db.posts.get(p.id))!.state).toBe('waiting_review');
+    await db.posts.update(p.id, { state: 'scheduled', approved: true });
+    expect(await sentBy()).toBe(1);
+    expect((await db.posts.get(p.id))!.state).toBe('published');
+  });
+  it('a skipped story does not come back', async () => {
+    const { c, p } = await queued();
+    await db.posts.update(p.id, { state: 'expired', skipped: true });
+    expect(await candidates({ ...c, postsPerTopic: 5 }, DEFAULT_STYLE, Date.now())).toEqual([]);
+  });
+  it('a story that failed the checks rests for hours, but the user may still ask for it', async () => {
+    const { c, p } = await queued();
+    await db.posts.update(p.id, { state: 'dropped' });
+    expect(await candidates(c, DEFAULT_STYLE, Date.now())).toEqual([]);
+    expect(await candidates(c, DEFAULT_STYLE, Date.now(), undefined, true)).toHaveLength(1);
+  });
+  it('practice posts do not use up the day or the story', async () => {
+    const { c, p } = await queued();
+    await db.posts.update(p.id, { state: 'practice' });
+    await saveSettings({ mode: 'practice' });
+    expect(await candidates(c, DEFAULT_STYLE, Date.now())).toEqual([]);
+    await saveSettings({ mode: 'autopilot' });
+    expect(await candidates(c, DEFAULT_STYLE, Date.now())).toHaveLength(1);
+  });
+  it('“never post” also holds for breaking news and for what the article reveals', async () => {
+    const t = await story();
+    const c = page();
+    await db.topics.update(t.id, { flags: ['religion'] });
+    expect(await candidates(c, DEFAULT_STYLE, Date.now(), t.id)).toEqual([]);
+    expect(await candidates(c, DEFAULT_STYLE, Date.now(), t.id, true)).toHaveLength(1);
+    await db.topics.update(t.id, { flags: ['suicide'] });
+    expect(await candidates(c, DEFAULT_STYLE, Date.now(), t.id, true)).toEqual([]);
+    await db.topics.update(t.id, { flags: [] });
+    const k = (await candidates(c, DEFAULT_STYLE, Date.now()))[0];
+    k.topic.flags = ['religion'];
+    expect((await write(c, DEFAULT_STYLE, k, { topicId: t.id, angle: 'question', emotion: 'concern', reason: '' })).ok).toBe(false);
+    expect(await db.aiCalls.count()).toBe(0);
+  });
+  it('Ignore stays when the AI names the topic at the same moment', async () => {
+    const t = await story();
+    await db.topics.update(t.id, { ignored: true });
+    answers.push(J({ topics: [{ id: t.id, label: 'Dhaka bus fare rise', category: 'daily life', flags: [], same_as: null }] }));
+    await labelTopics([t], 'English');
+    expect(await db.topics.get(t.id)).toMatchObject({ ignored: true, labelled: true, label: 'Dhaka bus fare rise' });
+  });
+  it('two requests at once never write the same story twice', async () => {
+    const t = await story();
+    await db.topics.update(t.id, { labelled: true });
+    const c = { ...page(), ...day };
+    await db.channels.put(c);
+    answers.push(pick(t.id), good, pick(t.id), good);
+    await Promise.allSettled([prepare(c, Date.now()), prepare(c, Date.now(), { manual: true })]);
+    expect(await db.posts.count()).toBe(1);
+  });
+  it('plans again when practice ends', async () => {
+    const { c, p } = await queued();
+    await db.posts.update(p.id, { state: 'practice' });
+    await saveSettings({ mode: 'practice' });
+    await sentBy();
+    await db.channels.update(c.id, { nextSlotAt: Date.now() + 20 * H });
+    await saveSettings({ mode: 'autopilot' });
+    await sentBy();
+    expect((await db.channels.get(c.id))!.nextSlotAt).toBeLessThan(Date.now() + H);
+  });
+  it('breaking news does not repeat a story this channel already has', async () => {
+    const { t, c } = await queued();
+    expect(await prepare(c, Date.now(), { only: t.id, breaking: true })).toBeNull();
+    expect(await db.posts.count()).toBe(1);
+  });
+  it('an AI problem at the last minute ends that post and frees the others', async () => {
+    const { t, p } = await queued();
+    await db.posts.update(p.id, { writtenAt: Date.now() - H });
+    await db.items.where('topicId').equals(t.id).modify({ firstSeenAt: Date.now() });
+    answers.length = 0;
+    expect(await sentBy()).toBe(0);
+    expect((await db.posts.get(p.id))!).toMatchObject({ state: 'expired' });
+  });
+  it('an interrupted webhook, or a removed channel, does not check for ever', async () => {
+    const { p } = await queued();
+    await db.posts.update(p.id, { state: 'uncertain', submittedAt: 1, verifyAt: 1 });
+    await sentBy();
+    expect((await db.posts.get(p.id))!).toMatchObject({ state: 'needs_attention', submittedAt: 1 });
+  });
+});
+
 describe('AI access', () => {
+  it('rests after two unreadable answers', async () => {
+    answers.push('no', 'no');
+    await expect(askJson('t', 'p', z.object({ a: z.number() }))).rejects.toThrow(NoAi);
+    expect((await getState()).aiRest.openai_compat.until).toBeGreaterThan(Date.now() + 5 * 60_000);
+  });
   it('asks once more for good JSON, then rests the provider', async () => {
     answers.push('no json', '{"a": 1,}');
     expect((await askJson('t', 'p', z.object({ a: z.number() }))).data).toEqual({ a: 1 });

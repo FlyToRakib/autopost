@@ -169,3 +169,20 @@ describe('guard', () => {
   it('sees sensitive words without AI', () => { expect(flagsOf('সড়ক দুর্ঘটনায় ৫ জন নিহত')).toContain('death'); expect(flagsOf('নির্বাচন নিয়ে বিএনপির বৈঠক')).toContain('politics'); expect(flagsOf('Bangladesh win the cricket final')).toEqual([]); });
   it('works out sums without running code', () => { expect(evaluate('(৩০−২৫)×২×২৬')).toBe(260); expect(evaluate('alert(1)')).toBeNull(); expect(evaluate('1/0')).toBeNull(); });
 });
+
+describe('short Bangla words', () => {
+  it('finds them alone and with endings, not inside other words', () => {
+    for (const t of ['আজ রায় ঘোষণা', 'মামলার রায়ের পর', 'রায়ে বলা হয়']) expect(flagsOf(t), t).toContain('courts');
+    expect(flagsOf('\u0986\u099c \u09b0\u09be\u09df')).toContain('courts');
+    expect(flagsOf('নবীন বরণ অনুষ্ঠান')).toEqual([]);
+    expect(flagsOf('পলাশ ফুল ফুটেছে')).toEqual([]);
+    expect(flagsOf('নবীর জীবন')).toEqual(['religion']);
+  });
+});
+
+describe('names are not religion', () => {
+  it('knows family names, banks and newspapers', () => {
+    for (const t of ['ভাড়া বাড়ছে, জানান সমিতির সভাপতি রফিকুল ইসলাম', 'নজরুল ইসলামের বাড়িতে চুরি', 'Transport secretary Nazrul Islam said fares rise', 'ইসলামী ব্যাংকের মুনাফা বেড়েছে', 'Hindustan Times reported on prices', 'হিন্দুস্তান টাইমসের খবর', 'Flights to Islamabad resume']) expect(flagsOf(t), t).not.toContain('religion');
+    for (const t of ['ইসলাম ধর্ম নিয়ে আলোচনা', 'ধর্ম অবমাননার অভিযোগ', 'A debate about Islam in schools', 'Hindu temple damaged', 'মসজিদে হামলা']) expect(flagsOf(t), t).toContain('religion');
+  });
+});

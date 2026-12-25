@@ -30,7 +30,7 @@ await step('Facebook: signed out is explained, then found', async () => {
   await u.click('Check sign-in');
   await b.until(`!!document.querySelector('[role=alert]')`, 40_000, 'a sign-in message');
   state.fb = 'normal';
-  await b.setStore('state', { stopUntil: 0, stopReason: '' });
+  // Exactly what a person does: sign in, come back, check again.
   await u.click('Check sign-in');
   await u.sees('Signed in as Test Person', 40_000);
   await b.shot('setup-3-facebook');

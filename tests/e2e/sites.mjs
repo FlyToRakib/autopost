@@ -108,6 +108,8 @@ const b=document.createElement('section');b.dataset.turn='assistant';b.innerHTML
       return json({ close: true, say: host.startsWith('business') ? 'Your post is published' : '' });
     }
     if (url.pathname === '/__ai') { state.prompts.push(body); const r = answer(body, state.ai); return send(typeof r === 'string' ? r : 'I can’t help with that because of our content policy.', 'text/plain'); }
+    // A page that never finishes loading.
+    if (url.pathname === '/stuck') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.write(`<html><body><h1>Stuck</h1>${' '.repeat(2000)}`); }
     if (host === 'www.facebook.com') { state.visits.push({ at: Date.now(), path: url.pathname }); return send(facebook(url.pathname, res)); }
     if (host === 'business.facebook.com') { state.visits.push({ at: Date.now(), path: 'suite' }); if (state.suiteAsset && url.searchParams.get('asset_id') !== state.suiteAsset) { res.writeHead(302, { location: `/latest/composer/?asset_id=${state.suiteAsset}` }); return res.end(); } return send(suite(url.searchParams.get('asset_id'))); }
     if (host === 'chatgpt.com' || host === 'gemini.google.com') return send(ai(host === 'chatgpt.com' ? 'chatgpt' : 'gemini'));

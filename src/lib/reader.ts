@@ -162,9 +162,11 @@ export async function readFeeds(): Promise<boolean> {
 export function turn(list: Source[], hot: Set<string>, now: number, random = Math.random): Source | null {
   const open = list.filter((s) => s.enabled && s.kind === 'facebook' && s.nextAt <= now);
   const own = open.filter((s) => s.everyMin).sort((a, b) => a.nextAt - b.nextAt)[0];
-  if (own) return own;
+  // Turns alternate, so a source with a short time of its own never keeps the others waiting for ever.
+  const latest = list.reduce<Source | null>((a, s) => (s.kind === 'facebook' && s.lastReadAt > (a?.lastReadAt ?? 0) ? s : a), null);
+  if (own && !(latest?.everyMin && open.some((s) => !s.everyMin))) return own;
   const wait = (s: Source) => (s.lastReadAt ? now - s.lastReadAt : 1e12) * (s.important ? 1.8 : 1) * (hot.has(s.id) ? 2 : 1) * (0.9 + random() * 0.2);
-  return open.map((s) => ({ s, w: wait(s) })).sort((a, b) => b.w - a.w)[0]?.s ?? null;
+  return open.filter((s) => !own || !s.everyMin).map((s) => ({ s, w: wait(s) })).sort((a, b) => b.w - a.w)[0]?.s ?? null;
 }
 
 /** Why Facebook is not being read right now, or '' when a visit may start. */

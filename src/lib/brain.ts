@@ -3,6 +3,7 @@ import { askJson } from '@/ai/router';
 import { db, DAY, HOUR, log } from './db';
 import { CALM, flagsOf, guard, SERIOUS, TRAGIC } from './guard';
 import { learnt } from './learn';
+import { activeMode, getSettings } from './settings';
 import { get, plain } from './sources/feeds';
 import { permissionFor } from './sources';
 import { cut, oneLine, sentences, similarity, tokensOf } from './text';
@@ -31,7 +32,9 @@ ${DATA}
 ${lines.join('\n')}
 </data>
 Return only JSON: {"topics":[{"id":"","label":"","category":"","flags":[],"same_as":null}]}`, Labels, { small: true });
-  const by = new Map(topics.map((t) => [t.id, t]));
+  // The answer can take minutes. Only the names are written, on the topics as they are now.
+  await db.transaction('rw', db.topics, db.items, db.posts, async () => {
+  const by = new Map((await db.topics.bulkGet(topics.map((t) => t.id))).flatMap((t) => (t ? [[t.id, t] as const] : [])));
   const gone = new Set<string>();
   for (const r of data.topics) {
     const t = by.get(r.id);
@@ -45,14 +48,14 @@ Return only JSON: {"topics":[{"id":"","label":"","category":"","flags":[],"same_
     if (into && into !== t && !gone.has(into.id) && !gone.has(t.id)) {
       const moved = await db.items.where('topicId').equals(t.id).toArray();
       join(into, t, moved, Date.now());
+      into.ignored ||= t.ignored;
       await db.items.bulkPut(moved);
       await db.posts.where('topicId').equals(t.id).modify({ topicId: into.id });
       gone.add(t.id);
     }
   }
-  await db.transaction('rw', db.topics, async () => {
-    await db.topics.bulkDelete([...gone]);
-    await db.topics.bulkPut([...by.values()].filter((t) => !gone.has(t.id)));
+  await db.topics.bulkDelete([...gone]);
+  await db.topics.bulkPut([...by.values()].filter((t) => !gone.has(t.id)));
   });
 }
 
@@ -114,29 +117,37 @@ export function fitOf(t: Topic, s: Style): number {
   if (s.blocked.some(has)) return 0;
   return !s.topics.length || s.topics.some(has) ? 1 : 0.25;
 }
+/** Never posted about, whoever asks. */
+export const never = (flags: string[]) => flags.some((f) => f === 'suicide' || f === 'child');
 export const ruleOf = (flags: string[], s: Style) => {
-  if (flags.some((f) => f === 'suicide' || f === 'child')) return 'skip' as const;
+  if (never(flags)) return 'skip' as const;
   const rules = flags.flatMap((f) => (f in s.sensitive ? [s.sensitive[f as keyof Style['sensitive']]] : []));
   return (['skip', 'ask', 'neutral', 'post'] as const).find((r) => rules.includes(r)) ?? 'post';
 };
 
 export interface Candidate { topic: Topic; score: number; items: Item[]; facts: Fact[]; voices: number; mood: string }
-/** Topics this channel may post about now, best first. `only`: the user asked for this one. */
-export async function candidates(c: Channel, shared: Style, now: number, only?: string): Promise<Candidate[]> {
+/** Topics this channel may post about now, best first. `only`: just this one. `manual`: the user asked. */
+export async function candidates(c: Channel, shared: Style, now: number, only?: string, manual = false): Promise<Candidate[]> {
   const style = styleOf(c, shared);
-  const [topics, recent, sourceList] = await Promise.all([
+  const practising = activeMode(await getSettings()) === 'practice';
+  const [topics, all, sourceList] = await Promise.all([
     only ? db.topics.bulkGet([only]) : db.topics.where('lastSeen').above(now - 36 * HOUR).toArray(),
-    db.posts.where('createdAt').above(now - 7 * DAY).and((p) => !['dropped', 'expired', 'rejected'].includes(p.state)).toArray(),
+    db.posts.where('createdAt').above(now - 7 * DAY).toArray(),
     db.sources.toArray(),
   ]);
+  // Practice posts were never published, so they do not use up a story once real posting starts.
+  const recent = all.filter((p) => p.skipped || !['dropped', 'expired'].includes(p.state)).filter((p) => practising || p.state !== 'practice');
   const posts = recent.filter((p) => p.channelId === c.id);
-  const elsewhere = new Set(recent.filter((p) => p.channelId !== c.id && now - p.createdAt < DAY).map((p) => p.topicId));
+  // A story that just failed the checks would fail again.
+  const dropped = new Set(manual ? [] : all.filter((p) => p.channelId === c.id && p.state === 'dropped' && now - p.createdAt < 6 * HOUR).map((p) => p.topicId));
+  const elsewhere = new Set(recent.filter((p) => p.channelId !== c.id && !p.skipped && now - p.createdAt < DAY).map((p) => p.topicId));
   const sources = new Map(sourceList.map((s) => [s.id, s]));
   const floor = c.fill ? Math.min(c.minScore, 35) : c.minScore;
   const ranked = topics.filter((t): t is Topic => !!t).flatMap((t) => {
-    if (only) return [{ t, score: t.score, order: 0 }];
-    if (t.ignored || t.stage === 'fading' || ruleOf(t.flags, style) === 'skip') return [];
+    if (only) return never(t.flags) || (!manual && (t.ignored || ruleOf(t.flags, style) === 'skip')) ? [] : [{ t, score: t.score, order: 0 }];
+    if (t.ignored || t.stage === 'fading' || ruleOf(t.flags, style) === 'skip' || dropped.has(t.id)) return [];
     const mine = posts.filter((p) => p.topicId === t.id);
+    if (mine.some((p) => p.skipped)) return [];
     if (mine.length >= c.postsPerTopic && mine.some((p) => now - p.createdAt < Math.max(1, c.cooldownHours) * HOUR)) return [];
     // Two topic groups can be one story; the wording shows it.
     if (!mine.length && posts.some((p) => now - p.createdAt < c.cooldownHours * HOUR && similarity(p.topicLabel, t.label) > 0.55)) return [];
@@ -249,13 +260,20 @@ ${k.facts.map((f, i) => `${i + 1}. [${f.source}] ${f.text}`).join('\n')}
 Write two different versions. Return only JSON: {"versions":[{"text":"","calc":[{"value":"","formula":""}]},{"text":"","calc":[]}],"best":1}`;
 }
 
-export interface Draft { text: string; checks: Check[]; provider: string; ok: boolean }
+export interface Draft { text: string; checks: Check[]; provider: string; ok: boolean; pick: Pick }
 /** Call 2: writes, checks, and rewrites once when a check fails. */
-export async function write(c: Channel, shared: Style, k: Candidate, p: Pick, now = Date.now()): Promise<Draft> {
+export async function write(c: Channel, shared: Style, k: Candidate, chosen: Pick, o: { asked?: boolean } = {}, now = Date.now()): Promise<Draft> {
   const s = styleOf(c, shared);
   await enrich(k.items);
   k.facts = factsOf(k.items, new Map((await db.sources.toArray()).map((x) => [x.id, x])));
-  const flags = [...new Set([...k.topic.flags, ...flagsOf(k.facts.map((f) => f.text).join(' '))])];
+  // One passing mention in an article (a mosque as an address) does not make the story religious.
+  const inFacts = k.facts.map((f) => flagsOf(f.text));
+  const found = [...new Set(inFacts.flat())].filter((f) => !['religion', 'ethnic'].includes(f) || inFacts.filter((l) => l.includes(f)).length > 1);
+  const flags = [...new Set([...k.topic.flags, ...found])];
+  // The full article can show a sensitive area that the headline did not.
+  if (flags.length > k.topic.flags.length) { k.topic = { ...k.topic, flags }; await db.topics.where('id').equals(k.topic.id).modify((t) => { t.flags = [...new Set([...t.flags, ...flags])]; }); }
+  const p = settle(chosen, k.topic, s);
+  if (never(flags) || (!o.asked && ruleOf(flags, s) === 'skip')) return { text: '', provider: '', ok: false, pick: p, checks: [{ name: 'Allowed content', ok: false, note: 'The article is about something you chose never to post about.' }] };
   const earlier = (await db.posts.where('createdAt').above(now - 30 * DAY).toArray()).filter((x) => !['dropped', 'expired', 'practice'].includes(x.state));
   const last = [...earlier].sort((a, b) => b.createdAt - a.createdAt);
   const mine = [...new Set([...last.filter((x) => x.topicId === k.topic.id), ...last.filter((x) => x.channelId === c.id)])].slice(0, 4).map((x) => x.text);
@@ -267,7 +285,7 @@ export async function write(c: Channel, shared: Style, k: Candidate, p: Pick, no
     for (const v of order) {
       const text = v.text.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').normalize('NFC').trim();
       const checks = guard({ text, calc: v.calc, facts: k.facts, flags, voices: k.voices, angle: p.angle, emotion: p.emotion, style: s, earlier: earlier.map((x) => x.text), sourceTexts: k.items.slice(0, 20).map((i) => `${i.title} ${i.text}`), now });
-      const draft = { text, checks, provider, ok: checks.every((x) => x.ok) };
+      const draft = { text, checks, provider, ok: checks.every((x) => x.ok), pick: p };
       if (!best || draft.ok || checks.filter((x) => !x.ok).length < best.checks.filter((x) => !x.ok).length) best = draft;
       if (draft.ok) break;
     }
@@ -291,7 +309,8 @@ Return only JSON: {"ok":true,"problem":""}`, Review);
   return best!;
 }
 
-export function newPost(c: Channel, k: Candidate, p: Pick, d: Draft, dueAt: number, extra: Partial<Post> = {}): Post {
+export function newPost(c: Channel, k: Candidate, d: Draft, dueAt: number, extra: Partial<Post> = {}): Post {
+  const p = d.pick;
   const now = Date.now();
   return {
     id: `p_${crypto.randomUUID().slice(0, 12)}`, channelId: c.id, topicId: k.topic.id, topicLabel: k.topic.label, category: k.topic.category,
